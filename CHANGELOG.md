@@ -6,15 +6,101 @@ Notable changes to ProbingEnvironments. The format follows
 
 ## [Unreleased]
 
+## [0.7.0]
+
+### Upgrading from 0.5.1
+
+0.6.0 was prepared but never published, so 0.7.0 follows 0.5.1 on PyPI and
+carries the 0.6.0 changes too: read the 0.6.0 notes below as well as these.
+A minor release, because these changes break code written for 0.5. The
+[upgrade guide](https://yannberthelot.github.io/ProbingEnvironments/latest/upgrading/)
+maps every 0.5 and 0.6 call to its 0.7 equivalent and lists each behaviour
+change.
+
+- **JAX moved to the `[jax]` extra.** The core installs NumPy and Gymnasium
+  only. Code that imports `probing_environments.gymnax_envs` or calls
+  `probing_environments.make` installs `probing-environments[jax]`.
+- **The check functions and the function adaptors are removed:**
+  `probing_environments.checks`, the functions of `adaptors.sb3`,
+  `adaptors.template`, `adaptors.rlberry` and `adaptors.ajax`. Use
+  `pe.run_ladder(agent)` or `pe.probe(id).check(...)` instead.
+- **The environments are honest, which changes some behaviour.** Rewards are
+  floats; `terminated` and `truncated` are never both true; `name` is the
+  class name; observation spaces contain every observation. The value-loss
+  and discrete advantage environments observe 1.0, not 0; the continuous
+  advantage and coupling environments declare the box [-1, 1], and coupling
+  pays the clipped action times its observation, -1 or 1. The Gymnasium
+  environments now behave exactly as the gymnax ones. Random start draws are
+  unchanged.
+- **The Gymnasium constructors** take `render_mode` and `time_limit`; the
+  `num_envs` and `sequential` arguments are gone.
+
+### Added
+
+- **One definition per environment.** Each probe is a table in
+  `probing_environments.specs`; the Gymnasium and gymnax classes are
+  generated from it, and the answers are solved from it.
+- **Three ways in.** `pe.make(id)` for a gymnax environment (with
+  `legacy_step=True` for the five-value step), a Gymnasium id per probe
+  (`gymnasium.make("ProbingEnvironments/Discounting-v0")`),
+  `pe.probe(id).check(value=..., policy=..., action=..., memory=...)` for your
+  own training, and `pe.run_ladder(agent)` to let the library train through
+  an adaptor with one method, `train(task) -> Readouts`.
+- **`adaptors.SB3(Algo, **settings)`** runs PPO, A2C, SAC, TD3 and DQN.
+- **Verdicts with reasons.** `passed`, `flagged`, `diverged`, `not_tested`
+  or `crashed`, with every reading, the interval it had to fall in and the
+  nearest named wrong answer. `raise_on_failure()` raises `ProbeFailure`
+  (an `AssertionError`) or `ProbeSkipped` (a skip under pytest).
+- **`pe.prove(probe, agent, fault, rule)`** shows that a probe catches the
+  bug it is named after on your library, with `faults.no_discount`.
+- **Canaries: checks of one update or one collection step, with no
+  training** (`probing_environments.canaries`). They compare an update's
+  gradients and parameter moves with the paper: who trains what, the
+  discount on live, terminated, truncated and n-step rows, the entropy term,
+  the critic combination, the temperature, rows that must not mix,
+  normalised inputs. Specifications ship for SAC, REDQ, TQC and CrossQ. The
+  collection checks cover the step counter, warm-up draws, sampled actions,
+  action boxes, replay rows, final observations on truncation, resets and
+  episode returns.
+- New probes and environments: `memory` on Gymnasium, `value-loss`,
+  `backprop` and `discounting` with continuous actions on Gymnasium, and the
+  `saturation` probe.
+- `probing_environments.__version__` and type information (`py.typed`).
+
+### Changed
+
+- **The provisional verdict rule** (`pe.provisional`) requires every seed to
+  pass, a counter of updates that moved, and a reading that was wrong before
+  training. A seed outside its interval is retrained once at twice the
+  budget before the probe is flagged, and the report names the seeds that
+  were only slow. The rule is not yet a stable promise.
+- The discounting probe trains at γ = 0.8 by default (0.5 in 0.6), where
+  every named wrong answer stands apart from the right one.
+
+### Removed
+
+- `check_average_reward`: it accepted the wrong average reward and could not
+  run on the gymnax environment. `TwoChoiceMDP` stays.
+- The `mypy-extensions` and `chex` dependencies.
+
+### Fixed
+
+- Checks no longer pass under `python -O`.
+- The continuous coupling check bounds V from above: V = 100 passed.
+- `RecurrentValueEnv` kept its first observation on the instance, so
+  vectorised copies shared it.
+- The Gymnasium `RewardDiscountingEnv`'s first episode was three steps long.
+- A NaN Q-value no longer reads as a greedy choice of action 0.
+
 ### Internal
 
-- Characterization pins (`tests/characterization/`) record how every
-  environment behaves today, through the API users and Ajax rely on. They
-  keep the 0.7 refactor honest: a restructuring must leave them unchanged,
-  and each deliberate behaviour change shows up as a pin difference with its
-  own upgrade note here. No change to the package.
+- Characterization pins (`tests/characterization/`) record every
+  environment's behaviour; this release's pin diff is the source of the
+  upgrade notes.
 
-## [0.6.0]
+## [0.6.0] - not published
+
+Prepared but never released; everything below ships in 0.7.0.
 
 ### Upgrading from 0.5.1
 
@@ -65,6 +151,11 @@ A minor release, because these changes break code written for 0.5.1:
 
 - `probing_environments.adaptors.ajax` warns on import and will be removed in
   0.7.0. Ajax ships its own probe adaptor in its test suite.
+- 0.7.0 replaces the check functions and the function adaptors with a new
+  API, and removes `probing_environments.checks`, the adaptor functions of
+  `probing_environments.adaptors.sb3`, `adaptors.template` and
+  `adaptors.rlberry` (which does not run with the current checks). They do
+  not warn. The environment classes and their import paths stay.
 
 ### Fixed
 
