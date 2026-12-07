@@ -199,7 +199,7 @@ jobs:
       version: ${{ needs.check.outputs.minor }}
       alias: ${{ github.ref == 'refs/heads/main' && 'latest' || '' }}
 
-  # What a user installs: probing-environments[sb3]==X.Y.Z from PyPI, in a
+  # What a user installs: probing-environments[sb3,jax]==X.Y.Z from PyPI, in a
   # fresh environment, retried while the index catches up, then the README's
   # examples and the smoke checks from the tag.
   verify:
@@ -226,7 +226,7 @@ jobs:
         cd "$RUNNER_TEMP"
         uv venv --python 3.14 env
         deadline=$((SECONDS + 1200))
-        until uv pip install --python env/bin/python --no-cache "probing-environments[sb3]==$VERSION" pytest; do
+        until uv pip install --python env/bin/python --no-cache "probing-environments[sb3,jax]==$VERSION" pytest; do
           [ "$SECONDS" -lt "$deadline" ] || { echo "probing-environments $VERSION is not installable from PyPI after 20 minutes"; exit 1; }
           sleep 30
         done
@@ -235,6 +235,7 @@ jobs:
       run: |
         python -m pytest -q -p no:cacheprovider -m medium tests/test_readme.py
         python tests/release_smoke.py core
+        python tests/release_smoke.py jax
         python tests/release_smoke.py sb3
     - if: failure()
       env:
