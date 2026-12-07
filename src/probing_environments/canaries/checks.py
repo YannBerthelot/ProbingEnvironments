@@ -9,9 +9,12 @@ changes to the residuals, whatever the loss's constants (mean or sum, the
 1/2, a per-critic scaling). Every target check is such a ratio against a
 reward shift, which the specification fixes: y moves by reward_scale * delta.
 
-Tolerances: a ratio is exact up to rounding when the adaptor runs in float64,
-so ``RATIO`` only has to separate the answer from the nearest wrong one, and
-those differ by a factor (gamma, 1 - gamma, 1/reward_scale) far above 2 %.
+Tolerances, and their history. ``RATIO`` (2 %) was chosen before any run and
+never moved; it is not derived. With a squared loss the ratio is exact to
+float64 rounding, and TQC's quantile-Huber weighting stayed under 1 % in the
+research runs; the wrong answers differ by a factor (gamma, 1 - gamma,
+1/reward_scale) far above it. The entropy check's tolerance is the one set
+after a result: see ``entropy``.
 """
 
 import dataclasses
@@ -184,6 +187,11 @@ def entropy(
     measured = response(ad, base, warmer, delta=delta)
     expected_log_prob = log_prob_mean(mean, log_std, ad.dims)
     want = -ad.gamma * expected_log_prob / ad.reward_scale
+    # Set after a result, so read it with care: it began as a fixed 5 %, and a
+    # correct 1-D agent (TorchRL's SAC, spread floored at 0.1) then read 6.9 %
+    # off on sampling noise alone. The faults it must still flag at 2-D: no
+    # tanh term -18 %, log-prob not summed over dimensions -50 %, entropy
+    # dropped -100 %, sign flipped +200 %; the tests plant all four.
     # The batch's own noise: the mean over the rows of sum_dims z^2 / 2 has a
     # standard error of sqrt(dims / (2 rows)). Four of them, or 5 % (the
     # closed form takes the tanh correction at the mean), whichever is larger.

@@ -30,6 +30,7 @@ MUST_FLAG = {
     "no_entropy_in_target": "entropy.target",
     "entropy_added_to_target": "entropy.target",
     "log_prob_without_tanh": "entropy.target",
+    "log_prob_not_summed": "entropy.target",
     "max_of_critics": "combine.min",
     "mean_of_critics": "combine.min",
     "actor_reads_old_critics": "actor_reads",

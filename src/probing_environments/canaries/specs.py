@@ -1,4 +1,12 @@
-"""What one update must do, per algorithm, with the source of each item."""
+"""What one update must do, per algorithm, with the source of each item.
+
+History, so a reader can weigh them: three items were written after a clean
+library failed a first version of a check, then sourced. They are REDQ's
+``alpha_from`` (the authors' code reads alpha 0.2 until its first step), the
+Polyak check running at one critic step per update (REDQ's authors step the
+targets after each one), and CrossQ's actor being read on the update where
+it first steps (``delay``).
+"""
 
 import dataclasses
 from typing import Literal, Mapping

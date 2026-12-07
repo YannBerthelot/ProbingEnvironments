@@ -30,6 +30,7 @@ FAULTS = {
     "no_entropy_in_target": "the target subtracts alpha log pi",
     "entropy_added_to_target": "the target subtracts alpha log pi",
     "log_prob_without_tanh": "log pi carries the tanh correction",
+    "log_prob_not_summed": "log pi sums over the action dimensions",
     "max_of_critics": "the target takes the minimum of the critics",
     "mean_of_critics": "the target takes the minimum of the critics",
     "actor_reads_old_critics": "the actor loss reads the stepped critics",
@@ -118,6 +119,8 @@ class ReferenceSAC:
         if self.fault != "log_prob_without_tanh":
             # log(1 - tanh(u)^2), in its stable form
             log_prob -= 2 * (jnp.log(2.0) - u - jax.nn.softplus(-2 * u))
+        if self.fault == "log_prob_not_summed":
+            return jnp.tanh(u), log_prob.mean(-1)
         return jnp.tanh(u), log_prob.sum(-1)
 
     # -- one update: Algorithm 1 --------------------------------------------

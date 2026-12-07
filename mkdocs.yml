@@ -35,6 +35,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Canaries and probes: canaries.md
   - Changelog: changelog.md
 
 # One site version per release, deployed by mike (docs-deploy.yml): X.Y for
