@@ -222,13 +222,13 @@ gradient updates run, so that a run that did not train cannot pass. Raise
 fault (`probing_environments.faults.no_discount` trains at γ = 1) and shows
 that the probe catches it on your library.
 
-## Upgrading from 0.6
+## Upgrading from 0.5 and 0.6
 
 0.7 replaces the `check_*` functions and the function adaptors with the API
 above, moves JAX to the `[jax]` extra and makes the environments honest
 (observation spaces, flags, names). The
 [upgrade guide](https://yannberthelot.github.io/ProbingEnvironments/latest/upgrading/)
-maps every 0.6 call to its 0.7 equivalent and lists each behaviour change.
+maps every 0.5 and 0.6 call to its 0.7 equivalent and lists each behaviour change.
 
 ## Related projects
 

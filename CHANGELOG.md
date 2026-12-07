@@ -8,11 +8,14 @@ Notable changes to ProbingEnvironments. The format follows
 
 ## [0.7.0]
 
-### Upgrading from 0.6
+### Upgrading from 0.5.1
 
-A minor release, because these changes break code written for 0.6. The
+0.6.0 was prepared but never published, so 0.7.0 follows 0.5.1 on PyPI and
+carries the 0.6.0 changes too: read the 0.6.0 notes below as well as these.
+A minor release, because these changes break code written for 0.5. The
 [upgrade guide](https://yannberthelot.github.io/ProbingEnvironments/latest/upgrading/)
-maps every 0.6 call to its 0.7 equivalent and lists each behaviour change.
+maps every 0.5 and 0.6 call to its 0.7 equivalent and lists each behaviour
+change.
 
 - **JAX moved to the `[jax]` extra.** The core installs NumPy and Gymnasium
   only. Code that imports `probing_environments.gymnax_envs` or calls
@@ -95,7 +98,9 @@ maps every 0.6 call to its 0.7 equivalent and lists each behaviour change.
   environment's behaviour; this release's pin diff is the source of the
   upgrade notes.
 
-## [0.6.0]
+## [0.6.0] - not published
+
+Prepared but never released; everything below ships in 0.7.0.
 
 ### Upgrading from 0.5.1
 

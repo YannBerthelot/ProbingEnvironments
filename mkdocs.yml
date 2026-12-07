@@ -36,7 +36,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Canaries and probes: canaries.md
-  - Upgrading from 0.6: upgrading.md
+  - Upgrading from 0.5 and 0.6: upgrading.md
   - Changelog: changelog.md
 
 # One site version per release, deployed by mike (docs-deploy.yml): X.Y for

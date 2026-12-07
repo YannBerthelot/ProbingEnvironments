@@ -1,6 +1,9 @@
-# Upgrading from 0.6
+# Upgrading from 0.5 and 0.6
 
 0.7 is a minor release with breaking changes (the package is below 1.0).
+0.6.0 was never published, so from PyPI you upgrade from 0.5.1: also read
+the 0.6.0 entry of the changelog (gymnax 1.0 and its six-value step,
+`is_terminated`, pytest no longer installed).
 The environment classes keep their names and import paths; the check
 functions and the function adaptors are replaced.
 
@@ -16,7 +19,7 @@ pip install "probing-environments[jax]"
 
 ## The checks
 
-| 0.6 | 0.7 |
+| 0.5 / 0.6 | 0.7 |
 |---|---|
 | `check_loss_or_optimizer_value_net(PPO, init_agent, train_agent, get_value)` | `pe.run_ladder(SB3(PPO, n_steps=32), ["value-loss"])` |
 | `check_backprop_value_net(...)` | probe `backprop` |
