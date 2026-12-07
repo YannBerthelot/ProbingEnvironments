@@ -6,6 +6,18 @@ Notable changes to ProbingEnvironments. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Canaries: checks of one agent update, with no training.**
+  `probing_environments.canaries` feeds one update a chosen batch, with the
+  networks in a known configuration, and compares its gradients and parameter
+  moves with the algorithm's specification: who trains what, the discount on
+  live, terminated, truncated and n-step rows, the entropy term, the critic
+  combination, the temperature's direction, rows that must not mix, and
+  normalised inputs. Specifications ship for SAC, REDQ, TQC and CrossQ. A
+  library plugs in through one typed adaptor, `UpdateAdaptor`; the checks
+  need NumPy only. The collection-layer checks follow in a later change.
+
 ## [0.6.1]
 
 ### Added
