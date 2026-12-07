@@ -10,10 +10,10 @@ from typing import Any, Callable, Literal, Mapping, Optional, Protocol, Sequence
 
 import numpy as np
 
+from probing_environments.results import Status  # one vocabulary with the probes
+
 Config = Mapping[str, Any]
 Kind = Literal["critic", "actor", "temperature"]
-# The states of ``runner``'s verdicts that apply to a check with no training.
-Status = Literal["passed", "flagged", "not_tested", "crashed"]
 
 
 @dataclasses.dataclass(frozen=True)

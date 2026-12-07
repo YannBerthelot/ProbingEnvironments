@@ -36,14 +36,14 @@ import pytest
 from probing_environments import envs, gymnax_envs
 from probing_environments.faults import Fault, no_discount
 from probing_environments.gymnax_envs import continuous_actions
-from probing_environments.probes import Probe, Query, discounting
+from probing_environments.probes import Query, Readouts, discounting
 from probing_environments.results import Verdict
 from probing_environments.runner import UPDATES, prove, provisional
 
 # Band of V: half the gap to 0.5 is 0.25, so the ceiling sets it, 0.1.
-V = Query("V", 0.0, 1.0, {"off": 0.5})
+V = Query("V", "value", (0.0,), 1.0, {"off": 0.5})
 # Band of W: half the gap to 0.1 is 0.05.
-W = Query("W", 1.0, 0.0, {"near": 0.1})
+W = Query("W", "value", (1.0,), 0.0, {"near": 0.1})
 SEEDS = (0, 1, 2)
 AT = 100
 Row = Sequence[float]
@@ -54,9 +54,19 @@ def fake_read(
 ) -> Callable[[tuple[int, ...], int], dict[str, np.ndarray]]:
     """A fake of the agent seam: canned readings, per seed, at each clock."""
 
+    seeds_asked: tuple[int, ...] = ()
+
+    def pick(row: Any) -> np.ndarray:
+        # A row with one value per seed id answers for the seeds asked; any
+        # other row comes back as given, to test rows of the wrong length.
+        row = np.asarray(row, float)
+        return row[list(seeds_asked)] if len(row) > max(seeds_asked) else row
+
     def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
-        out = {k: np.asarray(v, float) for k, v in (after if at else before).items()}
-        return out | {UPDATES: np.asarray(updates if at else (0,) * len(seeds))}
+        nonlocal seeds_asked
+        seeds_asked = seeds
+        out = {k: pick(v) for k, v in (after if at else before).items()}
+        return out | {UPDATES: pick(updates) if at else np.zeros(len(seeds))}
 
     return read
 
@@ -70,6 +80,26 @@ FRESH = (0.0, 0.0, 0.0)  # untrained: far from V's truth, 1
 
 def test_passes_when_every_seed_lands_in_band() -> None:
     assert judge(FRESH, (1.0, 1.05, 0.95)).status == "passed"
+
+
+def test_a_slow_seed_that_comes_inside_at_twice_the_budget_passes() -> None:
+    asked = []
+
+    def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
+        asked.append((seeds, at))
+        late = {0: 0.0, AT: 0.5, 2 * AT: 1.0}[at]  # seed 2 settles late
+        values = [0.0 if not at else (late if s == 2 else 1.0) for s in seeds]
+        return {"V": np.array(values), UPDATES: np.full(len(seeds), at)}
+
+    got = provisional(AT, SEEDS)((V,), read)
+    assert got.status == "passed" and "[2] came inside" in got.report
+    assert asked[-1] == ((2,), 2 * AT)  # only the slow seed, at twice the budget
+
+
+def test_a_seed_still_outside_after_escalating_is_flagged() -> None:
+    read = fake_read({"V": FRESH}, {"V": (1.0, 0.5, 1.0)})
+    assert provisional(AT, SEEDS)((V,), read).status == "flagged"
+    assert provisional(AT, SEEDS, escalations=0)((V,), read).status == "flagged"
 
 
 def test_one_seed_out_of_band_flags_the_row_with_no_vote() -> None:
@@ -195,7 +225,9 @@ def test_it_reads_before_training_and_at_the_budget_with_these_seeds() -> None:
 
 
 def test_the_report_names_the_nearest_wrong_answer() -> None:
-    query = Query("V(0)", 0.0, 0.8, {"gamma squared": 0.64, "no discount": 1.0})
+    query = Query(
+        "V(0)", "value", (0.0,), 0.8, {"gamma squared": 0.64, "no discount": 1.0}
+    )
     read = fake_read({"V(0)": FRESH}, {"V(0)": (1.0, 1.0, 1.0)})
     report = provisional(AT, SEEDS)((query,), read).report
     assert "no discount" in report and "gamma squared" not in report
@@ -220,22 +252,21 @@ class Agent:
         self.deaf, self.healthy, self.faulted = deaf, healthy, faulted
         self.counts, self.fresh = counts, fresh
 
-    def reader(self, probe: Probe, **settings: float) -> Any:
-        g = probe.gamma if self.deaf else settings.get("gamma", probe.gamma)
-        trained = self.faulted if settings else self.healthy
+    def train(self, task: Any) -> Readouts:
+        faulted = task.gamma != task.probe.gamma or bool(task.settings)
+        g = task.probe.gamma if self.deaf else task.gamma
+        trained = self.faulted if faulted else self.healthy
         values = {"V(0)": g, "V(1)": 1.0} if trained is None else trained
-
-        def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
-            n = len(seeds)
-            if isinstance(values, Exception):
-                raise values
-            fresh = self.fresh if settings else 0.0
-            start = fresh if isinstance(fresh, dict) else dict.fromkeys(values, fresh)
-            out = {k: np.full(n, v if at else start[k]) for k, v in values.items()}
-            moved = self.counts or not settings
-            return out | {UPDATES: np.full(n, 5 if at and moved else 0)}
-
-        return read
+        if isinstance(values, Exception):
+            raise values
+        fresh = self.fresh if faulted else 0.0
+        start = fresh if isinstance(fresh, dict) else dict.fromkeys(values, fresh)
+        now = values if task.budget else start
+        moved = self.counts or not faulted
+        return Readouts(
+            value=lambda obs: now[f"V({obs[0]:g})"],
+            updates=5 if task.budget and moved else 0,
+        )
 
 
 PROBE, RULE = discounting(0.8), provisional(AT, SEEDS)
@@ -305,7 +336,7 @@ def test_no_discount_trains_at_gamma_one() -> None:
 )
 def test_discounting_answers_and_bands(gamma: float, v0_band: float) -> None:
     v0, v1 = discounting(gamma).queries
-    assert (v0.name, v0.obs, v1.name, v1.obs) == ("V(0)", 0.0, "V(1)", 1.0)
+    assert (v0.name, v0.obs, v1.name, v1.obs) == ("V(0)", (0.0,), "V(1)", (1.0,))
     assert v0.truth == gamma and v1.truth == 1.0
     assert v0.band == pytest.approx(v0_band)
     assert v1.band == 0.1  # 1 / (1 - gamma^2) is at least 4/3 here: gap over 0.2
@@ -362,12 +393,10 @@ def test_discounting_truths_are_the_real_envs_discounted_returns(
 
     v0, v1 = discounting(gamma).queries
     assert returns == {0.0: pytest.approx(v0.truth), 1.0: pytest.approx(v1.truth)}
-    assert discounting(gamma).env == env_class.__name__
+    assert discounting(gamma).spec.name == env_class.__name__
 
 
-def test_discounting_truths_hold_on_the_gymnasium_env_from_its_second_episode() -> None:
-    # Its first episode runs one step long, 0 -> 0 -> 1 -> end: reset() does not
-    # clear its observation stack. A finding, left for the generated envs.
+def test_discounting_truths_hold_on_the_gymnasium_env_from_its_first_episode() -> None:
     gamma = 0.8
     env = envs.RewardDiscountingEnv()
     for _ in range(2):
@@ -377,7 +406,5 @@ def test_discounting_truths_hold_on_the_gymnasium_env_from_its_second_episode() 
             next_obs, reward, done, _, _ = env.step(0)
             trace.append((float(obs[0]), float(reward)))
             obs = next_obs
-
-    v0, v1 = discounting(gamma).queries
-    assert trace == [(v0.obs, 0.0), (v1.obs, 1.0)]  # V(1) = 1, V(0) = gamma * 1
-    assert (v0.truth, v1.truth) == (gamma, 1.0)
+        v0, v1 = discounting(gamma).queries
+        assert trace == [(v0.obs[0], 0.0), (v1.obs[0], 1.0)]  # V(1) = 1, V(0) = g

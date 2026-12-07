@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "probing-environments"
 dynamic = ["version"]  # derived from git tags by hatch-vcs
-description = "Probing environments for RL/DeepRL algorithms debugging"
+description = "Known-answer tests for deep RL agents: tiny probe environments and checks of one update"
 authors = [{ name = "Yann Berthelot", email = "yannberthelot1@gmail.com" }]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["reinforcement-learning", "debugging", "testing", "gymnax", "jax"]
+keywords = ["reinforcement-learning", "debugging", "testing", "gymnasium", "gymnax", "jax", "stable-baselines3"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -26,28 +26,23 @@ classifiers = [
 # gymnax 1.0.1 supports Python < 3.15.
 requires-python = ">=3.11,<3.15"
 dependencies = [
-    # 1.0 is required, not merely preferred: the envs implement
-    # ``is_terminated``, which only the 1.0 base class dispatches to (0.0.9
-    # calls ``is_terminal``), and gymnax 1.0's six-value step API reports the
-    # time limit as ``truncated`` rather than folding it into ``done``.
-    "gymnax>=1.0,<2",
+    # The core (envs, probes, runner, canaries) is NumPy and Gymnasium only:
+    # importing the package loads no JAX or torch (D31).
     "gymnasium>=1.2",
-    # Imported directly by the envs and checks, so declared rather than left
-    # to arrive through gymnax. The jax floor is the lowest the other floors
-    # allow: chex 0.1.91 needs jaxlib >= 0.7 (the compatibility job's lowest
-    # resolution).
-    "jax>=0.7",
-    "flax>=0.10",
     "numpy>=1.26",
-    "chex>=0.1.91",
-    "mypy-extensions>=1.0",
-    # gymnax 1.0.1 imports six (gymnax/utils/load_mnist.py, loaded by
-    # ``import gymnax``) without declaring it; nothing else in a fresh install
-    # brings it any more, so ``import probing_environments`` would fail.
-    "six>=1.16",
 ]
 
 [project.optional-dependencies]
+# The gymnax environments and ``probing_environments.make``. The envs use
+# gymnax 1.0's API (``is_terminated``, the six-value step); flax's struct
+# holds their state. gymnax 1.0.1 imports six without declaring it. The jax
+# floor is the lowest gymnax 1.0 allows.
+jax = [
+    "gymnax>=1.0,<2",
+    "jax>=0.7",
+    "flax>=0.10",
+    "six>=1.16",
+]
 # The premade Stable-Baselines3 adaptor (probing_environments.adaptors.sb3).
 sb3 = ["stable-baselines3>=2.0"]
 
@@ -75,8 +70,8 @@ docs = [
 dev = [
     { include-group = "test" },
     { include-group = "lint" },
-    # The checks' own tests train Stable-Baselines3 agents.
-    "probing-environments[sb3]",
+    # The tests train Stable-Baselines3 agents and run the gymnax envs.
+    "probing-environments[sb3,jax]",
     # Declared explicitly, though stable-baselines3 already requires it: a
     # [tool.uv.sources] entry only binds to a direct dependency, and the one
     # below routes Linux to the CPU wheel.
@@ -135,9 +130,6 @@ branch = true
 fail_under = 75
 show_missing = true
 
-[tool.pylint]
-adopts = ["--ignore==src/probing_environments/envs.py"]
-
 [tool.black]
 line-length = 88
 preview = true
@@ -145,6 +137,3 @@ verbose = true
 
 [tool.isort]
 profile = "black"
-
-[tool.flake8]
-max-line-length = 88

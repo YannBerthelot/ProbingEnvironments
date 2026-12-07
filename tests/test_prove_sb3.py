@@ -1,37 +1,60 @@
-"""``prove`` through a real library: SB3's PPO must pass discounting when
-healthy and fail it at gamma 1, with no edit to SB3 (contract: test_prove.py).
+"""The runner through a real library: Stable-Baselines3.
 
-The settings were fixed before the first run: PPO on the package's existing
-2,000-step budget, with the existing adaptor's ``n_steps`` and learning rate.
+Contract (the README and ``adaptors/sb3.py``): with settings whose rollout
+fits the budget, a correct PPO passes the discrete ladder but memory, which
+it cannot run (``not_tested``); DQN and SAC pass their value-loss probe; and
+``prove`` shows that discounting catches PPO trained at gamma 1, with no
+edit to SB3. One seed each keeps the module in the medium tier; the release
+runs the default eight. The settings were fixed before the first run: the
+existing tests' n_steps 32 and learning rate 1e-3.
 """
 
 import pytest
-from stable_baselines3 import PPO
+from stable_baselines3 import DQN, PPO, SAC
 
-from probing_environments.adaptors.sb3 import SB3
+import probing_environments as pe
+from probing_environments.adaptors import SB3
 from probing_environments.faults import no_discount
-from probing_environments.probes import discounting
-from probing_environments.runner import prove, provisional
+
+pytestmark = pytest.mark.medium
+ONE = (0,)
 
 
-@pytest.mark.medium
-def test_ppo_proves_discounting_catches_no_discount() -> None:
+def test_ppo_passes_the_ladder_but_memory_which_it_cannot_run():
+    report = pe.run_ladder(SB3(PPO, n_steps=32, learning_rate=1e-3), seeds=ONE)
+    status = {probe: v.status for probe, v in report.rows}
+    assert status.pop("memory") == "not_tested", report
+    assert set(status.values()) == {"passed"}, report
+
+
+def test_dqn_and_sac_pass_their_value_loss_probe():
+    dqn = SB3(DQN, learning_starts=100, target_update_interval=100, learning_rate=1e-3)
+    sac = SB3(SAC, learning_starts=100, learning_rate=1e-3)
+    report = pe.run_ladder(dqn, ["value-loss"], ONE)
+    assert report.passed, report
+    report = pe.run_ladder(
+        sac, ["value-loss-continuous"], ONE, budgets={"value-loss-continuous": 1000}
+    )
+    assert report.passed, report
+
+
+def test_an_algorithm_without_the_action_space_is_not_tested():
+    report = pe.run_ladder(SB3(DQN), ["advantage-continuous"], ONE)
+    assert report.rows[0][1].status == "not_tested"
+
+
+def test_ppo_proves_discounting_catches_no_discount():
     agent = SB3(PPO, n_steps=32, learning_rate=1e-3)
-
-    got = prove(discounting(0.8), agent, no_discount, provisional(at=2000))
-
+    got = pe.prove(
+        pe.probe("discounting"), agent, no_discount, pe.provisional(2000, ONE)
+    )
     assert got.healthy.status == "passed", got.healthy.report
     assert got.faulted.status == "flagged", got.faulted.report
     assert "no discount" in got.faulted.report
     assert got.proven
 
 
-def test_a_setting_the_library_refuses_is_a_crash_not_a_catch() -> None:
-    probe = discounting(0.8)
-
-    got = provisional(at=1, seeds=(0,))(
-        probe.queries, SB3(PPO).reader(probe, not_a_setting=1.0)
-    )
-
-    assert got.status == "crashed"
-    assert "not_a_setting" in got.report
+def test_a_setting_the_library_refuses_is_a_crash_not_a_catch():
+    probe = pe.probe("discounting")
+    got = pe.run(probe, SB3(PPO, not_a_setting=1.0), pe.provisional(1, ONE))
+    assert got.status == "crashed" and "not_a_setting" in got.report

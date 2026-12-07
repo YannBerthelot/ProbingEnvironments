@@ -1,205 +1,131 @@
-"""
-Connectors template for your agent.
+"""Stable-Baselines3 agents for ``run_ladder`` and ``prove``. Needs the
+``[sb3]`` extra.
+
+``SB3(PPO, n_steps=32)`` trains a fresh model per task, with your settings,
+at the probe's discount and seed. Supported: on-policy actor-critics (PPO,
+A2C), SAC and TD3 (V(s) read as the smallest critic's Q(s, mu(s))), and DQN
+(V(s) = max_a Q(s, a), the greedy policy). The library sets nothing else:
+pick settings whose rollout and warm-up fit the probe's budget, or the probe
+reports that no update ran.
 """
 
-from typing import Any, Dict, List, Optional, Tuple, Type
+from typing import Any, Callable
 
-import gymnasium as gym
 import numpy as np
-import torch
-from stable_baselines3.common.env_util import make_vec_env
-from stable_baselines3.common.on_policy_algorithm import OnPolicyAlgorithm
-from stable_baselines3.common.utils import set_random_seed
-from stable_baselines3.common.vec_env import DummyVecEnv
 
-from probing_environments import envs
-from probing_environments.probes import Probe
-from probing_environments.runner import UPDATES, Read
+try:
+    import torch
+    from stable_baselines3.common.vec_env import DummyVecEnv
+except ImportError as error:  # pragma: no cover - exercised by the install gate
+    raise ImportError(
+        "The SB3 adaptor needs Stable-Baselines3: "
+        "pip install 'probing-environments[sb3]'"
+    ) from error
+
+from probing_environments.probes import Readouts
+from probing_environments.results import Unsupported
+from probing_environments.runner import Task
 
 
 class SB3:
-    """An SB3 algorithm for ``runner.prove``. Provisional, like ``runner``."""
+    """An SB3 algorithm class and its settings, as a runner ``Agent``."""
 
-    def __init__(self, algo: Type[Any], **settings: Any) -> None:
-        self.algo, self.settings = algo, settings
+    def __init__(
+        self, algo: type, policy: str = "MlpPolicy", n_envs: int = 1, **settings: Any
+    ):
+        self.algo, self.policy, self.n_envs, self.settings = (
+            algo,
+            policy,
+            n_envs,
+            settings,
+        )
 
-    def reader(self, probe: Probe, **fault: float) -> Read:
-        """One fresh agent per seed, at the probe's gamma unless faulted."""
-        env_class = getattr(envs, probe.env)
-        settings = {"gamma": probe.gamma, **self.settings, **fault}
+    def train(self, task: Task) -> Readouts:
+        env = DummyVecEnv([task.env] * self.n_envs)
+        if task.probe.spec.continuous and not _accepts_box(self.algo):
+            raise Unsupported(f"{self.algo.__name__} takes discrete actions only")
+        if not task.probe.spec.continuous and not _accepts_discrete(self.algo):
+            raise Unsupported(f"{self.algo.__name__} takes continuous actions only")
+        if "memory" in task.probe.readouts:
+            raise Unsupported("the SB3 adaptor has no memory readout")
+        settings = {**self.settings, **task.settings}
+        model = self.algo(
+            self.policy, env, gamma=task.gamma, seed=task.seed, device="cpu", **settings
+        )
+        if task.budget:
+            model.learn(task.budget)
+        return _readouts(model)
 
-        def one(seed: int, at: int) -> Dict[str, float]:
-            model = self.algo(
-                "MlpPolicy", env_class(), seed=seed, device="cpu", **settings
+
+def _accepts_box(algo: type) -> bool:
+    return algo.__name__ not in ("DQN", "QRDQN")
+
+
+def _accepts_discrete(algo: type) -> bool:
+    return algo.__name__ not in ("SAC", "TD3", "DDPG", "TQC", "CrossQ")
+
+
+def _tensor(policy, obs: np.ndarray):
+    return torch.as_tensor(np.asarray(obs, np.float32)[None], device=policy.device)
+
+
+def _readouts(model) -> Readouts:
+    policy = model.policy
+    no_grad = torch.no_grad()
+
+    def wrap(fn: Callable) -> Callable:
+        def call(obs):
+            with no_grad:
+                return fn(_tensor(policy, obs))
+
+        return call
+
+    value = policy_fn = None
+    if hasattr(policy, "predict_values"):  # PPO, A2C
+        value = wrap(lambda x: policy.predict_values(x).cpu().numpy())
+        if hasattr(model.action_space, "n"):  # a categorical policy
+            policy_fn = wrap(
+                lambda x: policy.get_distribution(x).distribution.probs.cpu().numpy()[0]
             )
-            if at:
-                model.learn(at)
-            out = {q.name: get_value(model, np.array([q.obs])) for q in probe.queries}
-            # pylint: disable-next=protected-access
-            return {**out, UPDATES: model._n_updates}
+    elif hasattr(policy, "q_net"):  # DQN
+        value = wrap(lambda x: policy.q_net(x).max(1).values.cpu().numpy())
+        policy_fn = wrap(_greedy(policy))
+    elif hasattr(policy, "critic"):  # SAC, TD3
 
-        def read(seeds: Tuple[int, ...], at: int) -> Dict[str, np.ndarray]:
-            rows = [one(seed, at) for seed in seeds]
-            return {k: np.array([row[k] for row in rows]) for k in rows[0]}
+        def v(x):
+            action = (
+                policy.actor(x, deterministic=True)
+                if _takes_deterministic(policy)
+                else policy.actor(x)
+            )
+            return (
+                torch.min(torch.cat(policy.critic(x, action), dim=1), dim=1)
+                .values.cpu()
+                .numpy()
+            )
 
-        return read
+        value = wrap(v)
 
+    def action(obs):
+        out, _ = model.predict(np.asarray(obs, np.float32), deterministic=True)
+        return np.asarray(out, dtype=float).reshape(-1)
 
-def init_agent(
-    agent: Type[Any],
-    env: Type[gym.Env],
-    run_name: str,  # pylint: disable=W0613
-    gamma: float = 0.5,
-    learning_rate: float = 1e-3,
-    num_envs: Optional[int] = None,
-    seed: int = 1,
-    budget: Optional[int] = None,
-) -> OnPolicyAlgorithm:
-    """
-    Initialize your agent on a given env while also setting the discount factor.
-
-    Args:
-        agent (OnPolicyAlgorithm) : The agent to be used
-        env (gym.Env): The env to use with your agent.
-        gamma (float, optional): The discount factor to use. Defaults to 0.5.
-
-    Raises:
-        NotImplementedError: While you haven't implemented your own functions or picked\
-              from the existing ones
-
-    Returns:
-        AgentType: Your agent with the right settings.
-    """
-
-    def make_env():
-        return env(num_envs)
-
-    set_random_seed(seed=seed)
-    if num_envs is not None and num_envs > 1:
-        vec_env = make_vec_env(make_env, n_envs=num_envs, vec_env_cls=DummyVecEnv)
-        return agent(
-            "MlpPolicy",
-            vec_env,
-            gamma=gamma,
-            learning_rate=learning_rate,
-            seed=seed,
-            n_steps=32,
-            device="cpu",
-            # use_rms_prop=False,
-        )
-    else:
-        return agent(
-            "MlpPolicy",
-            env(),
-            gamma=gamma,
-            learning_rate=learning_rate,
-            seed=seed,
-            n_steps=32,
-            device="cpu",
-            # use_rms_prop=False,
-        )
+    return Readouts(
+        value=value, policy=policy_fn, action=action, updates=int(model._n_updates)
+    )  # pylint: disable=protected-access
 
 
-def train_agent(
-    agent: OnPolicyAlgorithm, budget: Optional[int] = int(1e3)
-) -> OnPolicyAlgorithm:
-    """
-    Train your agent for a given budget/number of timesteps.
+def _greedy(policy) -> Callable:
+    def probs(x):
+        q = policy.q_net(x)[0].cpu().numpy()
+        if not np.isfinite(q).all():  # argmax of NaN is 0: never a pass
+            return np.full(q.shape, np.nan)
+        out = np.zeros(q.shape[0])
+        out[int(q.argmax())] = 1.0
+        return out
 
-    Args:
-        agent (AgentType): Your agent (created by init_agent)
-        budget (int, optional): The number of timesteps to train the agent on. Defaults\
-              to int(1e3).
-
-    Raises:
-        NotImplementedError: While you haven't implemented your own functions or picked\
-              from the existing ones
-
-    Returns:
-        AgentType: Your trained agents.
-    """
-    return agent.learn(budget)
+    return probs
 
 
-def get_value(
-    agent: OnPolicyAlgorithm, obs: np.ndarray, time_limit: int = 1
-) -> np.ndarray:
-    """
-    Predict the value of a given obs (in numpy array format) using your current value \
-        net.
-
-    Args:
-        agent (AgentType): Your agent to make the prediction.
-        obs (np.ndarray): The observation to make the prediction on.
-
-    Raises:
-        NotImplementedError: While you haven't implemented your own functions or picked\
-              from the existing ones
-
-    Returns:
-        np.ndarray: The predicted value of the given observation.
-    """
-    return (
-        agent.policy.predict_values(torch.tensor(np.array([obs])))
-        .detach()
-        .numpy()[0][0]
-    ) / time_limit
-
-
-def get_policy(agent: OnPolicyAlgorithm, obs: np.ndarray) -> List[float]:
-    """
-    Predict the probability of actions of a given obs (in numpy array format)\
-          using your current policy net.
-
-    Args:
-        agent (AgentType): Your agent to make the prediction.
-        obs (np.ndarray): The observation to make the prediction on.
-
-    Raises:
-        NotImplementedError: While you haven't implemented your own functions or picked\
-              from the existing ones
-
-    Returns:
-        List[float]: The probability of taking every action.
-    """
-    dis = agent.policy.get_distribution(torch.tensor(np.array([obs])))
-    probs = dis.distribution.probs
-    probs_np = probs.detach().numpy()
-    return probs_np[0]
-
-
-def get_action(agent: OnPolicyAlgorithm, obs: np.ndarray) -> List[float]:
-    """
-    Predict the probability of actions of a given obs (in numpy array format)\
-          using your current policy net.
-
-    Args:
-        agent (AgentType): Your agent to make the prediction.
-        obs (np.ndarray): The observation to make the prediction on.
-
-    Raises:
-        NotImplementedError: While you haven't implemented your own functions or picked\
-              from the existing ones
-
-    Returns:
-        List[float]: The probability of taking every action.
-    """
-    action = agent.predict(np.array([obs]), deterministic=True)
-    return action[0][0]
-
-
-def get_gamma(agent: OnPolicyAlgorithm) -> float:
-    """
-    Fetch the gamma/discount factor value from your agent (to use it in tests)
-
-    Args:
-        agent (AgentType): Your agent.
-
-    Raises:
-        NotImplementedError: While you haven't implemented your own functions or picked\
-              from the existing ones
-
-    Returns:
-        float: The gamma/discount factor value of your agent
-    """
-    return agent.gamma
+def _takes_deterministic(policy) -> bool:
+    return "deterministic" in policy.actor.forward.__code__.co_varnames

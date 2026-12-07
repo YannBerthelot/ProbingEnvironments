@@ -14,9 +14,9 @@ Run the canaries first: they are cheaper and point at one line of the update.
 The probes then show that the pieces learn together.
 
 !!! note "Status"
-    The canaries are on `main`, for 0.7.0. They cover the update of SAC, REDQ,
-    TQC and CrossQ. Checks of the collection layer (replay rows, time limits,
-    action boxes) are not in yet.
+    New in 0.7.0. The update checks cover SAC, REDQ, TQC and CrossQ; the
+    collection checks cover any off-policy collector. On-policy algorithms
+    have probes and no update canaries yet.
 
 ## Running the canaries
 
@@ -58,6 +58,27 @@ library's tests. The package's own tests hold a complete one for a small SAC:
 | `actor_reads` | have the actor loss read the critics the algorithm names (before or after their step) |
 | `temperature.*` | raise α when the entropy is below its target and lower it above; leave a fixed α alone |
 | `normalised_inputs.*` | give every network the same normalised observations |
+
+## The collection step
+
+`canaries.run_collect(collector)` checks one environment step of an
+off-policy collector against what the environments themselves returned. The
+collector implements `canaries.CollectAdaptor`: one method,
+`step(setup, uniform=False, policy=None)`, returning a `canaries.CollectStep`
+for one of three set-ups described in `probing_environments.canaries.collection`
+(several envs; an action box other than [-1, 1]; one env terminating and one
+truncating in the same step).
+
+| Canary | The collector must |
+|---|---|
+| `collect.counter` | count one step per environment |
+| `collect.warmup_independent` | draw each warm-up action component independently |
+| `collect.samples` | act with a sample of the policy, not its mean |
+| `collect.box_*`, `collect.stored_units_*` | reach the action box's edges, and store the action in the policy's [-1, 1] units |
+| `collect.row_*` | store each environment's own reward and flags |
+| `collect.truncated_next_obs` | store the final observation of a truncated episode, not the reset one |
+| `collect.resets_independent` | reset environments independently |
+| `collect.episode_*` | log episode returns that sum their rewards and restart at every end |
 
 ## Which probe covers the same building block
 

@@ -6,10 +6,17 @@ specification. It takes seconds; the probes, which train briefly, cover the
 same building blocks end to end.
 
     from probing_environments import canaries
-    results = canaries.run_all(adaptor, canaries.SAC)
+    results = canaries.run_all(adaptor, canaries.SAC)     # one update
+    results = canaries.run_collect(collector)             # one collection step
 """
 
 from probing_environments.canaries.checks import CHECKS, run_all
+from probing_environments.canaries.collection import (
+    CollectAdaptor,
+    CollectStep,
+    collection,
+    run_collect,
+)
 from probing_environments.canaries.protocol import (
     Batch,
     Edits,
@@ -31,6 +38,8 @@ __all__ = [
     "SPECS",
     "TQC",
     "Batch",
+    "CollectAdaptor",
+    "CollectStep",
     "Edits",
     "Gradient",
     "Result",
@@ -40,6 +49,8 @@ __all__ = [
     "UpdateAdaptor",
     "Variants",
     "catch_rate",
+    "collection",
+    "run_collect",
     "run_all",
     "score",
 ]
