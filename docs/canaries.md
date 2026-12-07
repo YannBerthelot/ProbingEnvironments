@@ -90,12 +90,12 @@ run did not need.
 
 | Probe | Canaries on the same building block |
 |---|---|
-| `check_loss_or_optimizer_value_net` | `trains.critic`, `trains.finite`, `discount.live` |
-| `check_backprop_value_net` | `next_state.live`, `rows_mix`, `normalised_inputs` |
-| `check_reward_discounting` | `discount.live`, `discount.terminated`, `discount.truncated`, `discount.n_step` |
-| `check_advantage_policy` and its continuous version | `trains.actor`, `actor_reads`, `entropy.target`, `temperature.*` |
-| `check_actor_and_critic_coupling` and its continuous version | `combine.*`, `actor_reads` |
-| `check_recurrent_agent` | none: no canary covers memory |
+| `value-loss` | `trains.critic`, `trains.finite`, `discount.live` |
+| `backprop` | `next_state.live`, `rows_mix`, `normalised_inputs` |
+| `discounting` | `discount.live`, `discount.terminated`, `discount.truncated`, `discount.n_step` |
+| `advantage`, `advantage-continuous` | `trains.actor`, `actor_reads`, `entropy.target`, `temperature.*` |
+| `coupling`, `coupling-continuous` | `combine.*`, `actor_reads` |
+| `memory` | none: no canary covers memory |
 
 Two gaps to know about. No canary checks that the actor's step lowers its own
 objective, which is what the advantage probe tests by training. And the
