@@ -13,7 +13,7 @@ from probing_environments import canaries
 def test_a_correct_collector_passes_every_check():
     results = canaries.run_collect(ReferenceCollector())
     assert [(r.name, r.measured) for r in results if r.status != "passed"] == []
-    assert len(results) == 15
+    assert len(results) == 17
 
 
 @pytest.mark.parametrize("fault", sorted(FAULTS))

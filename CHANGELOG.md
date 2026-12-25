@@ -10,16 +10,21 @@ Notable changes to ProbingEnvironments. The format follows
 
 ### Upgrading from 0.5.1
 
-0.6.0 was prepared but never published, so 0.7.0 follows 0.5.1 on PyPI and
-carries the 0.6.0 changes too: read the 0.6.0 notes below as well as these.
-A minor release, because these changes break code written for 0.5. The
+0.6.0 was prepared but never published, so 0.7.0 follows 0.5.1 on PyPI; these
+notes cover every step from 0.5.1. A minor release, because these changes
+break code written for 0.5. The
 [upgrade guide](https://yannberthelot.github.io/ProbingEnvironments/latest/upgrading/)
-maps every 0.5 and 0.6 call to its 0.7 equivalent and lists each behaviour
-change.
+maps every 0.5 call to its 0.7 equivalent and lists each behaviour change.
 
 - **JAX moved to the `[jax]` extra.** The core installs NumPy and Gymnasium
   only. Code that imports `probing_environments.gymnax_envs` or calls
-  `probing_environments.make` installs `probing-environments[jax]`.
+  `probing_environments.make` installs `probing-environments[jax]`, which
+  brings gymnax 1.0 or newer (0.5.1 required gymnax 0.0.9).
+- **The gymnax environments follow the gymnax 1.0 API.** `env.step` returns
+  six values, `(obs, state, reward, terminated, truncated, info)`: unpack the
+  extra one, and bootstrap your value targets at `truncated` steps. Subclasses
+  implement `is_terminated(state, params)`, not `is_terminal`, and `get_obs`
+  takes `(state, params=None, key=None)`.
 - **The check functions and the function adaptors are removed:**
   `probing_environments.checks`, the functions of `adaptors.sb3`,
   `adaptors.template`, `adaptors.rlberry` and `adaptors.ajax`. Use
@@ -27,13 +32,22 @@ change.
 - **The environments are honest, which changes some behaviour.** Rewards are
   floats; `terminated` and `truncated` are never both true; `name` is the
   class name; observation spaces contain every observation. The value-loss
-  and discrete advantage environments observe 1.0, not 0; the continuous
+  environments, the discrete advantage environment and the Gymnasium
+  continuous advantage environment observe 1.0, not 0. The continuous
   advantage and coupling environments declare the box [-1, 1], and coupling
-  pays the clipped action times its observation, -1 or 1. The Gymnasium
-  environments now behave exactly as the gymnax ones. Random start draws are
-  unchanged.
-- **The Gymnasium constructors** take `render_mode` and `time_limit`; the
-  `num_envs` and `sequential` arguments are gone.
+  pays the clipped action times its observation, -1 or 1 (the Gymnasium
+  version observed 0 or 1). `TwoChoiceMDP` never terminates: its episodes end
+  at the time limit, as `truncated`. The Gymnasium environments behave
+  exactly as the gymnax ones.
+- **The Gymnasium environments draw from their own generator:**
+  `reset(seed=s)` seeds `env.np_random` instead of numpy's global generator,
+  and a later `reset()` continues that stream. Their constructors take
+  `render_mode` and `time_limit`; `num_envs` and `sequential` are gone.
+- **The gymnax state has a third field, `s`** (the table row). A state built
+  as `EnvState(x=..., time=...)` still steps from its observation `x`, except
+  at the memory probe's middle step, which needs `s`.
+- **pytest is no longer installed with this package.** Add it to your own
+  dependencies if you relied on it.
 
 ### Added
 
@@ -46,7 +60,8 @@ change.
   `pe.probe(id).check(value=..., policy=..., action=..., memory=...)` for your
   own training, and `pe.run_ladder(agent)` to let the library train through
   an adaptor with one method, `train(task) -> Readouts`.
-- **`adaptors.SB3(Algo, **settings)`** runs PPO, A2C, SAC, TD3 and DQN.
+- **`adaptors.SB3(Algo, **settings)`** runs PPO, A2C, SAC, TD3 and DQN
+  (the `[sb3]` extra, Stable-Baselines3 2.7 or newer).
 - **Verdicts with reasons.** `passed`, `flagged`, `diverged`, `not_tested`
   or `crashed`, with every reading, the interval it had to fall in and the
   nearest named wrong answer. `raise_on_failure()` raises `ProbeFailure`
@@ -60,12 +75,16 @@ change.
   the critic combination, the temperature, rows that must not mix,
   normalised inputs. Specifications ship for SAC, REDQ, TQC and CrossQ. The
   collection checks cover the step counter, warm-up draws, sampled actions,
-  action boxes, replay rows, final observations on truncation, resets and
-  episode returns.
+  action boxes, every replay row against what the environments returned
+  (action, reward, flags, next observation), resets and episode returns.
+  Each check is tested against a reference agent written from the papers,
+  with a planted bug for every check.
 - New probes and environments: `memory` on Gymnasium, `value-loss`,
   `backprop` and `discounting` with continuous actions on Gymnasium, and the
   `saturation` probe.
 - `probing_environments.__version__` and type information (`py.typed`).
+- A documentation site with an upgrade guide, a page on canaries and probes,
+  and an API reference.
 
 ### Changed
 
@@ -76,6 +95,7 @@ change.
   were only slow. The rule is not yet a stable promise.
 - The discounting probe trains at γ = 0.8 by default (0.5 in 0.6), where
   every named wrong answer stands apart from the right one.
+- Python 3.11 or newer, with no upper bound on the core.
 
 ### Removed
 
@@ -100,7 +120,8 @@ change.
 
 ## [0.6.0] - not published
 
-Prepared but never released; everything below ships in 0.7.0.
+Prepared but never released. Everything below ships in 0.7.0, whose notes
+repeat its upgrade steps.
 
 ### Upgrading from 0.5.1
 

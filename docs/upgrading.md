@@ -70,8 +70,11 @@ Each is listed by the characterization pins' diff between 0.6.0 and 0.7.0.
 - `name` is the class name; seven environments reported
   `"ValueLossOrOptimizerEnv"`.
 - The observation space contains every observation, the final one included.
-- The gymnax state has a third field, `s` (the row of the probe's table),
-  with a default: `EnvState(x=..., time=...)` still builds one.
+- The gymnax state has a third field, `s` (the row of the probe's table).
+  A state built as `EnvState(x=..., time=...)` leaves it at -1, and the
+  environment then finds the row from the observation `x`, as 0.6 did. The
+  memory probe's middle step is the exception: both rows there observe 2.0,
+  so build that state with `s`.
 
 **Changed answers or dynamics**
 
@@ -80,9 +83,10 @@ Each is listed by the characterization pins' diff between 0.6.0 and 0.7.0.
   with zero biases could only learn them through its output bias.
 - The continuous `AdvantagePolicyLossPolicyUpdateEnv` declares the action box
   [-1, 1] (was [0, 1]) and pays the clipped action.
-- The continuous `PolicyAndValueEnv` observes -1 or 1 (was 0 or 1), declares
-  the action box [-1, 1] and pays the clipped action times the observation
-  (was +1 or -1 by sign).
+- The continuous `PolicyAndValueEnv` declares the action box [-1, 1] (was
+  [0, 1]) and pays the clipped action times the observation, -1 or 1 (was
+  +1 or -1 by the action's sign). The gymnax version already observed -1 or
+  1; the Gymnasium one observed 0 or 1.
 - The discrete `PolicyAndValueEnv` treats a shape-(1,) action as a scalar:
   action 1 given as `[1]` paid 0 for the right answer.
 - `TwoChoiceMDP` reports `num_actions` 2 (was 1).
@@ -92,6 +96,8 @@ Each is listed by the characterization pins' diff between 0.6.0 and 0.7.0.
 - They are generated from the same tables as the gymnax ones and behave the
   same: the Gymnasium `PolicyAndValueEnv` pays 0, not -1, for the wrong
   action, and `AdvantagePolicyLossPolicyUpdateEnv` pays 0 for action 1.
+- `AdvantagePolicyLossPolicyUpdateEnvContinuous` observes 1.0, not 0, and
+  `PolicyAndValueEnvContinuous` observes -1 or 1, not 0 or 1.
 - Observations are float32 arrays (an int for `TwoChoiceMDP`), inside the
   declared space; all eight now pass Gymnasium's `check_env`.
 - `RewardDiscountingEnv`'s first episode is two steps long, like the others
@@ -101,7 +107,8 @@ Each is listed by the characterization pins' diff between 0.6.0 and 0.7.0.
   and `sequential` arguments are gone.
 - New classes: `RecurrentValueEnv`, and `ValueLossOrOptimizerEnvContinuous`,
   `ValueBackpropEnvContinuous`, `RewardDiscountingEnvContinuous`.
-- Every environment is registered: `gymnasium.make("ProbingEnvironments/Discounting-v0")`.
+- Importing `probing_environments` registers every environment:
+  `gymnasium.make("ProbingEnvironments/Discounting-v0")`.
 
 **Draws.** The random start observations are drawn as in 0.6.0, from the
 same keys and seeds.

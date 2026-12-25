@@ -23,8 +23,10 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-# gymnax 1.0.1 supports Python < 3.15.
-requires-python = ">=3.11,<3.15"
+# No upper cap: the core is NumPy and Gymnasium, and a cap would make pip on
+# a newer Python fall back to 0.5.1 silently. The [jax] extra follows
+# gymnax's own Python support.
+requires-python = ">=3.11"
 dependencies = [
     # The core (envs, probes, runner, canaries) is NumPy and Gymnasium only:
     # importing the package loads no JAX or torch (D31).
@@ -44,7 +46,8 @@ jax = [
     "six>=1.16",
 ]
 # The premade Stable-Baselines3 adaptor (probing_environments.adaptors.sb3).
-sb3 = ["stable-baselines3>=2.0"]
+# 2.7 is the first release that installs next to gymnasium 1.2.
+sb3 = ["stable-baselines3>=2.7"]
 
 [project.urls]
 Documentation = "https://yannberthelot.github.io/ProbingEnvironments/"
@@ -66,6 +69,8 @@ lint = [
 docs = [
     "mkdocs-material>=9.5",
     "mike==2.2.0",
+    # The API reference page, generated from the docstrings.
+    "mkdocstrings[python]>=0.26",
 ]
 dev = [
     { include-group = "test" },

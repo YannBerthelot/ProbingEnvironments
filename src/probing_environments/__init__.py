@@ -19,6 +19,10 @@ Importing the package loads neither JAX nor torch: ``make`` and
 
 from importlib.metadata import PackageNotFoundError, version
 
+# Registers the Gymnasium ids (ProbingEnvironments/<Id>-v0); NumPy and
+# Gymnasium only, so importing the package still loads no JAX or torch.
+# pylint: disable-next=unused-import
+from probing_environments import envs as _envs  # noqa: F401
 from probing_environments.probes import (
     CONTINUOUS_LADDER,
     LADDER,
@@ -45,7 +49,9 @@ except PackageNotFoundError:  # pragma: no cover - a source checkout
 
 
 def make(env_id: str, legacy_step: bool = False):
-    """The gymnax environment for a probe id and its default parameters.
+    """The gymnax environment for an environment or probe id (for example
+    ``discounting``, or ``saturation``, which runs on
+    ``advantage-continuous``) and its default parameters.
 
     ``legacy_step=True`` wraps it in gymnax's ``LegacyStepAPIWrapper``,
     whose ``step`` returns five values with ``done = terminated or
@@ -54,6 +60,8 @@ def make(env_id: str, legacy_step: bool = False):
     # pylint: disable-next=import-outside-toplevel
     from probing_environments.gymnax_envs._base import gymnax_class
 
+    if env_id in ids():  # a probe id names its environment's id
+        env_id = probe(env_id).spec.id
     env = gymnax_class(env_id)()
     params = env.default_params
     if legacy_step:

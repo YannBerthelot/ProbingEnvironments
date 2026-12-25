@@ -17,10 +17,14 @@ core
     neither JAX nor torch. Every Gymnasium id makes an environment that passes
     ``check_env``. ``probe(...).check`` judges hand readouts: the answers pass,
     a no-discount critic is flagged. ``__version__`` is the wheel's version.
-    ``make`` without the extra raises an ImportError that names it.
+    ``make`` without the extra raises an ImportError that names it. The
+    collection canaries pass the reference collector (tests/canaries, NumPy
+    only) on every check.
 jax
     ``make`` builds every gymnax environment, which resets and steps with the
     gymnax 1.0 API: six values, terminated and truncated never both true.
+    The update canaries pass the reference SAC (tests/canaries) on every
+    check.
 sb3
     ``run_ladder`` with the SB3 adaptor passes the value-loss probe on one
     seed, and ``prove`` shows that discounting catches PPO at gamma 1.
@@ -29,10 +33,13 @@ sb3
 from __future__ import annotations
 
 import os
+import pathlib
 import sys
 
 # Before JAX could be imported: the gate's runners have no GPU.
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
+# The reference agents the canaries are tested against, run from the checkout.
+CANARIES = pathlib.Path(__file__).resolve().parent / "canaries"
 
 # The late imports are the point: each check imports only what its install has.
 # pylint: disable=import-outside-toplevel
@@ -62,6 +69,13 @@ def core() -> None:
     )
     assert probe.check(value=lambda o: 1.0).status == "flagged"
     print("ok probe.check")
+
+    sys.path.insert(0, str(CANARIES))
+    from reference_collector import ReferenceCollector
+
+    results = canaries.run_collect(ReferenceCollector())
+    assert all(r.status == "passed" for r in results), results
+    print(f"ok {len(results)} collection canaries")
     if importlib.util.find_spec("jax") is None:
         try:
             pe.make("discounting")
@@ -86,6 +100,15 @@ def jax_() -> None:
         out = env.step(k3, state, env.action_space(params).sample(k2), params)
         assert len(out) == 6 and not bool(out[3] & out[4]), env_id
     print("ok every gymnax environment")
+
+    from probing_environments import canaries
+
+    sys.path.insert(0, str(CANARIES))
+    from reference_sac import ReferenceSAC
+
+    results = canaries.run_all(ReferenceSAC(), canaries.SAC)
+    assert all(r.status == "passed" for r in results), results
+    print(f"ok {len(results)} update canaries")
 
 
 def sb3() -> None:

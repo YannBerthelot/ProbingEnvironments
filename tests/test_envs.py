@@ -31,7 +31,7 @@ from gymnasium.utils.env_checker import check_env
 import probing_environments as pe
 from probing_environments import envs, specs
 from probing_environments.gymnax_envs import continuous_actions
-from probing_environments.gymnax_envs._base import gymnax_class
+from probing_environments.gymnax_envs._base import EnvState, gymnax_class
 
 IDS = [s.id for s in specs.ALL]
 HAND = {  # (first observation, [(reward, next observation, terminated)]) by hand
@@ -69,10 +69,10 @@ def _gymnax_env(env_id):  # one instance per class: its jitted step compiles onc
 def _gymnax_episode(spec, start_obs, action, steps):
     env = _gymnax_env(spec.id)
     params = env.default_params
-    s = spec.obs.index(start_obs)
-    state = env.reset(jax.random.PRNGKey(0), params)[1].replace(
-        x=jnp.asarray(start_obs, env._obs.dtype), s=jnp.int32(s)
-    )
+    # A state built from its observation alone, as 0.6 code builds one: the
+    # row is found from x (every start observation names its row).
+    dtype = jnp.int32 if spec.integer_obs else jnp.float32
+    state = EnvState(x=jnp.asarray(start_obs, dtype), time=0)
     out = [float(start_obs)]
     for _ in range(steps):
         obs, state, reward, term, trunc, info = env.step(
@@ -201,13 +201,59 @@ def test_subclasses_relying_on_the_0_6_surface_still_work():
     assert float(ObserveSeven().reset(jax.random.PRNGKey(0), params)[0][0]) == 7.0
 
 
-def test_importing_the_core_loads_no_jax_or_torch():
+def test_importing_the_package_registers_the_ids_and_loads_no_jax_or_torch():
+    # A fresh process, as a user's script: importing the package alone must
+    # make every Gymnasium id work, and load neither JAX nor torch.
     code = (
-        "import sys, probing_environments, probing_environments.envs,"
-        " probing_environments.canaries;"
+        "import sys, gymnasium, probing_environments, probing_environments.canaries;"
+        "gymnasium.make('ProbingEnvironments/Discounting-v0');"
         "print([m for m in ('jax', 'torch', 'gymnax') if m in sys.modules])"
     )
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize(
+    "env_id, x, action, reward",
+    [
+        ("coupling", 1.0, 1, 1.0),
+        ("coupling", 1.0, 0, 0.0),
+        ("coupling", 0.0, 0, 1.0),
+        ("backprop", 1.0, 0, 1.0),
+        ("backprop", 0.0, 0, 0.0),
+    ],
+)
+def test_a_state_built_from_x_and_time_steps_from_its_observation(
+    env_id, x, action, reward
+):
+    env, params = pe.make(env_id)
+    state = EnvState(x=jnp.float32(x), time=0)
+    out = env.step(jax.random.PRNGKey(0), state, jnp.int32(action), params)
+    assert float(out[2]) == reward
+
+
+def test_a_discounting_state_built_at_its_last_step_pays_and_ends():
+    env, params = pe.make("discounting")
+    out = env.step(
+        jax.random.PRNGKey(0), EnvState(x=jnp.float32(1.0), time=1), 0, params
+    )
+    assert (float(out[2]), bool(out[3]), float(out[5]["final_observation"][0])) == (
+        1.0,
+        True,
+        2.0,
+    )
+
+
+def test_make_takes_a_probe_id_and_returns_its_environment():
+    env, _ = pe.make("saturation")
+    assert env.probe_spec.id == "advantage-continuous"
+
+
+def test_a_task_makes_the_gymnax_environment_of_its_probe():
+    task = pe.Task(pe.probe("saturation"), seed=0, budget=0, gamma=0.5)
+    env, params = task.make_gymnax()
+    assert env.probe_spec.id == "advantage-continuous"
+    assert params.max_steps_in_episode == 1000
+    assert task.env is envs.AdvantagePolicyLossPolicyUpdateEnvContinuous

@@ -24,11 +24,13 @@ from probing_environments.specs import ProbeSpec
 @struct.dataclass
 class EnvState:
     """``x`` is what the agent observes; ``s`` is the row of the probe's
-    table, which ``x`` alone cannot always tell (the memory probe)."""
+    table. A state built as ``EnvState(x=..., time=...)`` leaves ``s`` at -1,
+    and the row is then found from ``x``: every probe's observation names
+    its row, except the memory probe's middle step, which needs ``s``."""
 
     x: Any
     time: Any = 0
-    s: Any = 0
+    s: Any = -1
 
 
 @struct.dataclass
@@ -58,15 +60,22 @@ class ProbeEnv(environment.Environment):
     def default_params(self) -> EnvParams:
         return EnvParams(max_steps_in_episode=self.probe_spec.time_limit)  # type: ignore[call-arg]
 
+    def row(self, state) -> jax.Array:
+        """The table row of ``state``: ``s``, or the first row whose
+        observation is ``x`` when ``s`` was left unset (-1)."""
+        found = jnp.argmax(self._obs == jnp.asarray(state.x, self._obs.dtype))
+        return jnp.where(jnp.asarray(state.s) >= 0, state.s, found).astype(jnp.int32)
+
     def step_env(self, key, state, action, params):
         spec = self.probe_spec
+        row = self.row(state)
         if spec.continuous:
             column = 0
-            reward = spec.reward_of(jnp, state.s, action, state.x)
+            reward = spec.reward_of(jnp, row, action, state.x)
         else:
             column = jnp.reshape(jnp.asarray(action), ()).astype(jnp.int32)
-            reward = spec.reward_of(jnp, state.s, column, state.x)
-        s = jnp.asarray(spec.next_state, dtype=jnp.int32)[state.s, column]
+            reward = spec.reward_of(jnp, row, column, state.x)
+        s = jnp.asarray(spec.next_state, dtype=jnp.int32)[row, column]
         state = EnvState(x=self._obs[s], time=state.time + 1, s=s)
         return (
             jax.lax.stop_gradient(self.get_obs(state)),

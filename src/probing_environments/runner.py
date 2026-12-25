@@ -16,7 +16,14 @@ from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 import numpy as np
 
 from probing_environments.faults import Fault
-from probing_environments.probes import LADDER, Probe, Query, Readouts, describe
+from probing_environments.probes import (
+    CONTINUOUS_LADDER,
+    LADDER,
+    Probe,
+    Query,
+    Readouts,
+    describe,
+)
 from probing_environments.probes import probe as get_probe
 from probing_environments.probes import read
 from probing_environments.results import Proof, Report, Unsupported, Verdict
@@ -67,7 +74,8 @@ def reader(
 
     def one(seed: int, at: int) -> dict[str, float]:
         readouts = agent.train(Task(probe, seed, at, gamma, extra))
-        out = {q.name: read(q, readouts) for q in probe.queries}
+        n = probe.spec.num_actions
+        out = {q.name: read(q, readouts, n) for q in probe.queries}
         return out if readouts.updates is None else {**out, UPDATES: readouts.updates}
 
     def read_all(seeds: tuple[int, ...], at: int) -> Readings:
@@ -83,15 +91,18 @@ def provisional(
     tolerances: Optional[Mapping[str, float]] = None,
     escalations: int = 1,
 ) -> Rule:
-    """Every seed must end inside every query's interval, with an update
-    counter that moved and a query that was outside before training, so it
-    could have failed. There is no vote. A row that could not have failed is
-    ``not_tested``, not a catch.
+    """Every seed must train (its update counter moves) and end inside every
+    query's interval. There is no vote. The row must also have been able to
+    fail: before training, at least one seed reads some query outside its
+    interval (the positive control is per row, the owner's D24). A row that
+    could not have failed is ``not_tested``, not a catch.
 
-    A seed outside is escalated before the row is flagged: trained again at
-    twice the budget, up to ``escalations`` times. One that comes inside was
-    slow, not wrong, and the report names it; one that stays outside is
-    flagged. A bug that reads a wrong answer reads it at any budget."""
+    A finite seed outside is escalated before the row is flagged: trained
+    again at twice the budget, up to ``escalations`` times. One that comes
+    inside was slow, not wrong, and the report names it; one that stays
+    outside is flagged. A reading that is not finite is ``diverged`` at once:
+    it is never escalated. A bug that reads a wrong answer reads it at any
+    budget."""
     ids = tuple(seeds)
     if not ids:
         raise ValueError("a rule needs at least one seed")
@@ -102,43 +113,65 @@ def provisional(
             raise KeyError(f"tolerances for no query: {sorted(unknown)}")
         bounds = [q.interval((tolerances or {}).get(q.name)) for q in queries]
         try:
-            start, end, moved = _readings(queries, read_fn, ids, at)
-            note = _escalate(queries, bounds, read_fn, ids, end, at, escalations)
+            start, end, trained = _readings(queries, read_fn, ids, at)
+            note = ""
+            if trained is not None and trained.any() and np.isfinite(end).all():
+                note = _escalate(queries, bounds, read_fn, ids, end, at, escalations)
         except Unsupported as error:
             return Verdict("not_tested", str(error))
         except Exception as error:  # pylint: disable=broad-exception-caught
             return Verdict("crashed", f"{type(error).__name__}: {error}")
-        return _judge(queries, bounds, start, end, moved, note)
+        return _judge(queries, bounds, (start, end), trained, note, ids)
 
     return rule
 
 
 def _readings(queries, read_fn: Read, ids, at: int):
-    """Each query's readings before and after training, and whether every
-    seed's update counter moved."""
+    """Each query's readings before and after training, and which seeds'
+    update counters moved (None when the agent reports no counter)."""
     n = len(ids)
     before, after = read_fn(ids, 0), read_fn(ids, at)
     start = [_row(before, q.name, n) for q in queries]
     end = [_row(after, q.name, n) for q in queries]
     if UPDATES not in before or UPDATES not in after:
-        return start, end, False
-    return start, end, bool((_row(after, UPDATES, n) > _row(before, UPDATES, n)).all())
+        return start, end, None
+    return start, end, _row(after, UPDATES, n) > _row(before, UPDATES, n)
 
 
-def _judge(queries, bounds, start, end, moved: bool, note: str) -> Verdict:
-    lines = "\n".join(_line(q, r) for q, r in zip(queries, end))
+# One return per status, in the order the statuses outrank each other.
+def _judge(  # pylint: disable=too-many-return-statements
+    queries, bounds, readings, trained, note: str, ids
+) -> Verdict:
+    start, end = (np.asarray(r, float) for r in readings)
+    lines = "\n".join(_line(q, r, b) for q, r, b in zip(queries, end, bounds))
     # First: a run that did not train says nothing about what follows.
-    if not moved:
+    if trained is None:
+        why = (
+            "the agent's Readouts carry no `updates` count; the runner needs it,"
+            " so that a run that did not train cannot pass"
+        )
+        return Verdict("not_tested", f"{why}\n{lines}")
+    if not trained.any():
         why = "no update counter moved: is a rollout or warm-up longer than the budget?"
         return Verdict("not_tested", f"{why}\n{lines}")
-    if not np.isfinite(end).all():
+    if not np.isfinite(end[:, trained]).all():
         return Verdict("diverged", f"a reading is not finite\n{lines}")
     within = _within(end, bounds)
-    report = f"{int(within.sum())} of {len(within)} seeds within{note}\n{lines}"
-    if not within.all():
+    idle = [ids[i] for i in np.flatnonzero(~trained)]
+    idle_note = f"\nseeds {idle} did not train: no verdict on them" if idle else ""
+    report = (
+        f"{int(within[trained].sum())} of {int(trained.sum())} trained seeds within"
+    )
+    report += f"{note}{idle_note}\n{lines}"
+    if not within[trained].all():
         return Verdict("flagged", report)
-    could_fail = np.any(~_within_each(start, bounds), axis=0)
-    if not (np.isfinite(start).all() and could_fail.all()):
+    if idle:
+        return Verdict("not_tested", report)
+    if not np.isfinite(start).all():
+        return Verdict(
+            "not_tested", f"a reading before training is not finite\n{report}"
+        )
+    if not np.any(~_within_each(start, bounds)):
         return Verdict("not_tested", f"it could not have failed\n{report}")
     return Verdict("passed", report)
 
@@ -170,6 +203,8 @@ def _escalate(queries, bounds, read_fn: Read, ids, end, at: int, times: int) -> 
             redo = _row(again, q.name, len(slow))
             for j, seed in enumerate(slow):
                 end[k][ids.index(seed)] = redo[j]
+        if not np.isfinite(np.asarray(end, float)).all():
+            break  # diverged on the retry: judged as such
         now = _within(end, bounds)
         cleared = [ids[i] for i in np.flatnonzero(~within & now)]
         if cleared:
@@ -177,9 +212,9 @@ def _escalate(queries, bounds, read_fn: Read, ids, end, at: int, times: int) -> 
     return note
 
 
-def _line(q: Query, readings: np.ndarray) -> str:
+def _line(q: Query, readings: np.ndarray, bounds: tuple[float, float]) -> str:
     median = float(np.median(readings))
-    text = describe(q, median).replace("; read", "; median", 1)
+    text = describe(q, median, bounds=bounds).replace("; read", "; median", 1)
     return f"{text}; readings {readings.round(3)}"
 
 
@@ -192,13 +227,18 @@ def run(probe: Probe, agent: Agent, rule: Optional[Rule] = None) -> Verdict:
 
 def run_ladder(
     agent: Agent,
-    probes: Sequence[str] = LADDER,
+    probes: Sequence[str] = LADDER + CONTINUOUS_LADDER,
     seeds: Sequence[int] = SEEDS,
     budgets: Optional[Mapping[str, int]] = None,
 ) -> Report:
-    """Every probe in ``probes``, in order, each at its default budget unless
-    ``budgets`` names another. A probe the agent cannot run is
-    ``not_tested``."""
+    """Every probe in ``probes`` (by default both ladders, discrete then
+    continuous; ``saturation`` runs only when named), in order, on every
+    seed, each at its default budget unless ``budgets`` names another. A
+    probe the agent cannot run (an action space it lacks, a readout it does
+    not give) is ``not_tested``."""
+    unknown = set(budgets or {}) - set(probes)
+    if unknown:
+        raise KeyError(f"budgets for no probe in this ladder: {sorted(unknown)}")
     rows = []
     for probe_id in probes:
         probe = get_probe(probe_id)

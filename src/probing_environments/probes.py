@@ -50,6 +50,8 @@ class Query:
         """Where a reading passes. A ``tolerance`` may narrow a value's band,
         never widen it."""
         if self.low is not None or self.high is not None:
+            if tolerance is not None:
+                raise ValueError(f"{self.name}: a threshold takes no tolerance")
             low = -math.inf if self.low is None else self.low
             return low, math.inf if self.high is None else self.high
         band = self.band
@@ -81,18 +83,26 @@ class Readouts:
     updates: Optional[int] = None
 
 
-def read(query: Query, readouts: Readouts) -> float:
+def read(query: Query, readouts: Readouts, num_actions: Optional[int] = None) -> float:
     """One query's reading from ``readouts``. A missing readout raises
-    ``Unsupported``; an output of the wrong size raises ``ValueError``."""
+    ``Unsupported``; an output of the wrong shape, or a policy that is not
+    one probability per action (``num_actions``) summing to 1, raises
+    ``ValueError``: it is never read as an answer."""
     fn = getattr(readouts, query.readout)
     if fn is None:
         raise Unsupported(f"the agent has no {query.readout!r} readout")
     if query.readout == "memory":
         seq = np.asarray(query.obs, dtype=np.float32).reshape(-1, 1)
-        return float(np.asarray(fn(seq), dtype=float).reshape(-1)[-1])
+        out = np.asarray(fn(seq), dtype=float).reshape(-1)
+        if out.size != len(seq):
+            raise ValueError(
+                f"{query.name}: expected one value per observation of the"
+                f" sequence ({len(seq)}), got {out.size}"
+            )
+        return float(out[-1])
     out = np.asarray(fn(np.asarray(query.obs, dtype=np.float32)), dtype=float)
     if query.readout == "policy":
-        return float(out.reshape(-1)[query.action])
+        return _probability(query, out.reshape(-1), num_actions)
     if out.size != 1:
         raise ValueError(f"{query.name}: expected one number, got shape {out.shape}")
     reading = float(out.reshape(()))
@@ -100,8 +110,29 @@ def read(query: Query, readouts: Readouts) -> float:
     return float(np.clip(reading, -1.0, 1.0)) if query.readout == "action" else reading
 
 
-def describe(query: Query, reading: float, tolerance: Optional[float] = None) -> str:
-    low, high = query.interval(tolerance)
+def _probability(query: Query, probs: np.ndarray, num_actions: Optional[int]) -> float:
+    if not np.isfinite(probs).all():
+        return math.nan  # read as diverged, never as a greedy choice
+    sized = num_actions is None or probs.size == num_actions
+    if not sized or np.any(probs < -1e-6) or abs(float(probs.sum()) - 1.0) > 1e-3:
+        raise ValueError(
+            f"{query.name}: expected one probability per action"
+            f"{'' if num_actions is None else f' ({num_actions})'} summing to 1,"
+            f" got {np.round(probs, 4).tolist()}"
+        )
+    return float(probs[query.action])
+
+
+def describe(
+    query: Query,
+    reading: float,
+    tolerance: Optional[float] = None,
+    bounds: Optional[tuple[float, float]] = None,
+) -> str:
+    """One report line: the interval the reading had to fall in (narrowed by
+    ``tolerance``, or ``bounds`` as given), the reading, and, outside, the
+    nearest named wrong answer."""
+    low, high = bounds or query.interval(tolerance)
     line = f"  {query.name}: wants [{low:.3f}, {high:.3f}]; read {reading:.3f}"
     if not low <= reading <= high:
         name = query.nearest_wrong(reading)
@@ -152,7 +183,7 @@ class Probe:
         """Judge one trained agent's readouts against the answers."""
         readouts = Readouts(value, policy, action, memory)
         try:
-            readings = [read(q, readouts) for q in self.queries]
+            readings = [read(q, readouts, self.spec.num_actions) for q in self.queries]
         except Unsupported as error:
             return Verdict("not_tested", f"{self.id}: {error}")
         lines = "\n".join(describe(q, r) for q, r in zip(self.queries, readings))
@@ -167,6 +198,12 @@ class Probe:
         return Verdict(status, f"{self.id} at gamma {self.gamma}\n{lines}{hint}")
 
 
+def _gamma(gamma: float) -> float:
+    if not 0 < gamma < 1:
+        raise ValueError(f"gamma must lie strictly between 0 and 1, got {gamma}")
+    return gamma
+
+
 def _value(name: str, obs: float, truth: float, **wrong: float) -> Query:
     named = {k.replace("_", " "): v for k, v in wrong.items()}
     # A wrong answer equal to the truth names nothing at this gamma.
@@ -176,6 +213,7 @@ def _value(name: str, obs: float, truth: float, **wrong: float) -> Query:
 
 def value_loss(gamma: float = 0.5, continuous: bool = False) -> Probe:
     """V = 1. Bootstrapping into the next episode's start gives 1/(1-gamma)."""
+    _gamma(gamma)
     spec = specs.VALUE_LOSS_CONTINUOUS if continuous else specs.VALUE_LOSS
     q = _value("V(1)", 1.0, 1.0, bootstraps_past_the_end=1 / (1 - gamma))
     return Probe(spec.id, spec, gamma, (q,), 2000, "the value loss or the optimiser")
@@ -184,6 +222,7 @@ def value_loss(gamma: float = 0.5, continuous: bool = False) -> Probe:
 def backprop(gamma: float = 0.5, continuous: bool = False) -> Probe:
     """V(0) = 0 and V(1) = 1. A critic blind to the observation reads the
     mean, 0.5; bootstrapping past the end adds gamma * 0.5 / (1 - gamma)."""
+    _gamma(gamma)
     spec = specs.BACKPROP_CONTINUOUS if continuous else specs.BACKPROP
     past = gamma * 0.5 / (1 - gamma)
     queries = tuple(
@@ -206,9 +245,9 @@ def discounting(gamma: float = 0.8, continuous: bool = False) -> Probe:
     Wrong answers: discounting twice, gamma^2; the complement as the
     discount, 1 - gamma; no discounting, 1; a done flag stored one step off,
     which cuts the bootstrap, 0. Bootstrapping past the end into the next
-    episode's start (the done mask ignored) gives V(1) = 1/(1 - gamma^2)."""
-    if not 0 < gamma < 1:
-        raise ValueError(f"gamma must lie strictly between 0 and 1, got {gamma}")
+    episode's start (the done mask ignored) gives V(1) = 1/(1 - gamma^2)
+    and V(0) = gamma/(1 - gamma^2)."""
+    _gamma(gamma)
     spec = specs.DISCOUNTING_CONTINUOUS if continuous else specs.DISCOUNTING
     v0 = _value(
         "V(0)",
@@ -218,6 +257,7 @@ def discounting(gamma: float = 0.8, continuous: bool = False) -> Probe:
         **{"1_-_gamma": 1 - gamma},
         no_discount=1.0,
         done_flag_one_step_late=0.0,
+        done_mask_ignored=gamma / (1 - gamma**2),
     )
     v1 = _value("V(1)", 1.0, 1.0, done_mask_ignored=1 / (1 - gamma**2))
     causes = "the discounting, the done mask and the bootstrap"
@@ -226,6 +266,7 @@ def discounting(gamma: float = 0.8, continuous: bool = False) -> Probe:
 
 def advantage(gamma: float = 0.5) -> Probe:
     """Action 0 pays 1 and action 1 pays 0: P(action 0) must exceed 0.9."""
+    _gamma(gamma)
     q = Query(
         "P(0)", "policy", (1.0,), 1.0, {"prefers the worse action": 0.0}, 0, 0.9, 1.0
     )
@@ -236,6 +277,7 @@ def advantage(gamma: float = 0.5) -> Probe:
 def coupling(gamma: float = 0.5) -> Probe:
     """The action matching the observation pays 1: P(match) > 0.9 for both
     observations and V = 1. An actor blind to the observation earns 0.5."""
+    _gamma(gamma)
     queries = []
     for o in (0, 1):
         wrong = {"actor ignores the observation": 0.5}
@@ -252,6 +294,7 @@ def coupling(gamma: float = 0.5) -> Probe:
 def memory(gamma: float = 0.5) -> Probe:
     """After a first observation x and a middle observation 2, V = x. An
     agent without memory reads 0.5 for both."""
+    _gamma(gamma)
     queries = tuple(
         _value(f"V(2 after {x:g})", 0.0, x, no_memory=0.5) for x in (0.0, 1.0)
     )
@@ -265,6 +308,7 @@ def memory(gamma: float = 0.5) -> Probe:
 
 def advantage_continuous(gamma: float = 0.5, threshold: float = 0.9) -> Probe:
     """The action pays itself in [-1, 1]: the action must reach ``threshold``."""
+    _gamma(gamma)
     wrong = {"prefers the worse action": -1.0, "not learned": 0.0}
     q = Query("a(1)", "action", (1.0,), 1.0, wrong, None, threshold, 1.0)
     causes = "the advantage, the policy loss, the policy update or the action box"
@@ -286,6 +330,7 @@ def coupling_continuous(gamma: float = 0.5) -> Probe:
     """The action pays its value times the observation, -1 or 1: the action
     must take the observation's sign, and V must lie in [0.8, 1.1] (a
     stochastic policy earns a little under 1)."""
+    _gamma(gamma)
     queries = []
     for o in (-1.0, 1.0):
         sign = {"ignores the observation": 0.0, "sign flipped": -o}

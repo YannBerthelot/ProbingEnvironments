@@ -5,9 +5,10 @@ candidate probe rules, never from the code. The rule is provisional: it holds
 only the clauses all candidates share, and the frozen rule replaces it.
 
 The rule reads every query before training and at ``at``.
-- A seed passes if every query is in band at ``at``, at least one query was
-  out of band before training (it could have failed), and its update counter
-  moved. Being on the band's edge is in band.
+- A seed passes if every query is in band at ``at`` and its update counter
+  moved. Being on the band's edge is in band. The row could have failed:
+  before training, at least one seed read some query out of band (the
+  owner's D24 moved this control from seed to row, 2026-11-05).
 - A row passes only if every seed passes. There is no vote.
 - Anything else is a named state, the first that applies: ``crashed`` if
   training raised; ``not_tested`` if a counter is missing or did not move;
@@ -127,8 +128,13 @@ def test_one_query_out_of_band_before_training_is_enough() -> None:
     assert provisional(AT, SEEDS)((V, W), fake_read(before, after)).status == "passed"
 
 
-def test_the_could_have_failed_control_is_per_seed() -> None:
-    assert judge((0.0, 0.0, 1.0), (1.0, 1.0, 1.0)).status == "not_tested"
+def test_the_could_have_failed_control_is_per_row() -> None:
+    # The owner's D24 (2026-11-05): the positive control moves from seed to
+    # row. One seed out of band before training is enough, so an agent whose
+    # untrained greedy policy already picks the right action on some seeds
+    # can still pass; a row in band on every seed cannot.
+    assert judge((0.0, 1.0, 1.0), (1.0, 1.0, 1.0)).status == "passed"
+    assert judge((1.0, 1.0, 1.0), (1.0, 1.0, 1.0)).status == "not_tested"
 
 
 def test_a_wrong_reading_outranks_the_could_have_failed_control() -> None:
@@ -331,7 +337,9 @@ def test_no_discount_trains_at_gamma_one() -> None:
     [
         (0.8, 0.08),  # nearest wrong answer gamma^2 = 0.64: half of 0.16
         (0.62, 0.1),  # nearest is 0.3844, gap 0.2356: the ceiling sets it
-        (0.5, 0.1),  # gamma^2 = 0.25, gap 0.25; 1 - gamma = 0.5 names nothing
+        # gamma^2 = 0.25, gap 0.25; 1 - gamma = 0.5 names nothing; the done
+        # mask ignored reads gamma / (1 - gamma^2) = 2/3: half the gap, 1/12
+        (0.5, 1 / 12),
     ],
 )
 def test_discounting_answers_and_bands(gamma: float, v0_band: float) -> None:
@@ -350,6 +358,7 @@ def test_discounting_names_keep_ajaxs_answers_at_its_gamma() -> None:
             "1 - gamma": 0.38,
             "no discount": 1.0,
             "done flag one step late": 0.0,
+            "done mask ignored": 0.62 / (1 - 0.3844),
         }
     )
     assert v1.wrong == pytest.approx({"done mask ignored": 1 / (1 - 0.3844)})
@@ -408,3 +417,55 @@ def test_discounting_truths_hold_on_the_gymnasium_env_from_its_first_episode() -
             obs = next_obs
         v0, v1 = discounting(gamma).queries
         assert trace == [(v0.obs[0], 0.0), (v1.obs[0], 1.0)]  # V(1) = 1, V(0) = g
+
+
+# --- review fixes, 2026-12-26 ----------------------------------------------------
+
+
+def test_a_non_finite_reading_is_diverged_and_never_escalated() -> None:
+    asked = []
+
+    def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
+        asked.append(at)
+        # seed 2 reads NaN at the budget, and would read the truth if retried
+        values = [
+            0.0 if not at else (np.nan if s == 2 and at == AT else 1.0) for s in seeds
+        ]
+        return {"V": np.array(values), UPDATES: np.full(len(seeds), at)}
+
+    assert provisional(AT, SEEDS)((V,), read).status == "diverged"
+    assert 2 * AT not in asked
+
+
+def test_a_seed_that_did_not_train_cannot_hide_a_flag_on_the_others() -> None:
+    read = fake_read({"V": FRESH}, {"V": (0.5, 0.5, 1.0)}, (5, 5, 0))
+    got = provisional(AT, SEEDS)((V,), read)
+    assert got.status == "flagged" and "seeds [2] did not train" in got.report
+
+
+def test_a_seed_that_did_not_train_leaves_an_in_band_row_not_tested() -> None:
+    read = fake_read({"V": FRESH}, {"V": (1.0, 1.0, 1.0)}, (5, 5, 0))
+    got = provisional(AT, SEEDS)((V,), read)
+    assert got.status == "not_tested" and "seeds [2] did not train" in got.report
+
+
+def test_readouts_without_an_update_count_say_so() -> None:
+    def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
+        return {"V": np.full(len(seeds), 1.0 if at else 0.0)}
+
+    got = provisional(AT, SEEDS)((V,), read)
+    assert got.status == "not_tested" and "`updates`" in got.report
+
+
+def test_the_report_prints_the_narrowed_interval() -> None:
+    got = judge(FRESH, (1.05, 1.05, 1.05), tolerances={"V": 0.02})
+    assert got.status == "flagged" and "[0.980, 1.020]" in got.report
+
+
+def test_a_threshold_query_refuses_a_tolerance() -> None:
+    probe = discounting(0.8)  # noqa: F841  (a value probe; thresholds below)
+    threshold = Query("P", "policy", (1.0,), 1.0, {}, 0, 0.9, 1.0)
+    with pytest.raises(ValueError, match="threshold"):
+        provisional(AT, SEEDS, tolerances={"P": 0.01})(
+            (threshold,), fake_read({"P": FRESH}, {"P": (1.0,) * 3})
+        )

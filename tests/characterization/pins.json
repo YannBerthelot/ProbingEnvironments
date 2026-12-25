@@ -44,7 +44,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",
@@ -151,7 +151,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",
@@ -270,7 +270,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",
@@ -380,7 +380,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",
@@ -495,7 +495,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",
@@ -630,7 +630,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",
@@ -775,7 +775,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Box",
@@ -910,7 +910,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Box",
@@ -1077,7 +1077,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Box",
@@ -1220,7 +1220,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Box",
@@ -1355,7 +1355,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Box",
@@ -1522,7 +1522,7 @@
    "state_fields": {
     "x": "<required>",
     "time": 0,
-    "s": 0
+    "s": -1
    },
    "action_space": {
     "type": "Discrete",

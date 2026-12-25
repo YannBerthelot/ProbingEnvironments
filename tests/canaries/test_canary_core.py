@@ -9,11 +9,9 @@ Contract:
   flagged with the fault planted; CRASHED if none is and a check crashed;
   MISSED otherwise. ``catch_rate`` is the share caught; a crash is no catch.
 - ``run_all``: a check that raises is reported ``crashed``, never passed.
-- The package's core needs NumPy only (the owner's decision, 2026-12-07).
+- The package's core needs NumPy only (the owner's decision, 2026-12-07);
+  tests/test_envs.py checks the import in a fresh process.
 """
-
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -122,14 +120,3 @@ def test_a_check_that_raises_is_reported_crashed_with_its_error():
 def test_every_algorithm_spec_names_its_source():
     assert set(canaries.SPECS) == {"SAC", "REDQ", "TQC", "CrossQ"}
     assert all(spec.source for spec in canaries.SPECS.values())
-
-
-def test_importing_the_canaries_loads_no_jax_or_torch():
-    code = (
-        "import sys, probing_environments.canaries;"
-        "print([m for m in ('jax', 'torch', 'gymnax', 'flax') if m in sys.modules])"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
-    assert out.stdout.strip() == "[]", out.stdout + out.stderr

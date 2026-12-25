@@ -78,7 +78,9 @@ class Step:
 @dataclasses.dataclass(frozen=True)
 class Variants:
     """The settings a check needs to vary. ``None`` means the library has no
-    such setting, and the check reports ``not_tested``."""
+    such setting, and the check reports ``not_tested`` (``gamma`` is the
+    exception: without it the target checks read at the adaptor's own
+    ``gamma``, with a tolerance that tightens as gamma nears 1)."""
 
     one_critic_step: Config = dataclasses.field(default_factory=dict)
     all_critics: Config = dataclasses.field(default_factory=dict)  # no random subset
@@ -86,6 +88,9 @@ class Variants:
     fixed_alpha: Optional[Config] = None
     n_step: Optional[Callable[[int], Config]] = None
     normalise: Optional[Config] = None
+    # Sets the discount, so the target checks read at gamma 0.5, where every
+    # named wrong answer stands apart; without it they read at ``gamma``.
+    gamma: Optional[Callable[[float], Config]] = None
 
 
 class UpdateAdaptor(Protocol):
@@ -102,7 +107,12 @@ class UpdateAdaptor(Protocol):
 
     def run(self, run: Run) -> Sequence[Step]:
         """Build the agent at ``run.config``, apply ``run.edits``, and update
-        ``run.updates`` times on the batch ``run.batch`` describes."""
+        ``run.updates`` times on the batch ``run.batch`` describes.
+
+        Two calls with the same ``Run`` must give identical gradients: build
+        from a fixed seed, and use fixed keys for the batch and for every
+        sample the update draws. The checks compare runs that differ only by
+        what their ``Run`` names, so noise would read as an effect."""
 
 
 @dataclasses.dataclass(frozen=True)

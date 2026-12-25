@@ -54,7 +54,7 @@ class SB3:
         )
         if task.budget:
             model.learn(task.budget)
-        return _readouts(model)
+        return readouts(model)
 
 
 def _accepts_box(algo: type) -> bool:
@@ -69,7 +69,12 @@ def _tensor(policy, obs: np.ndarray):
     return torch.as_tensor(np.asarray(obs, np.float32)[None], device=policy.device)
 
 
-def _readouts(model) -> Readouts:
+def readouts(model) -> Readouts:
+    """The readouts of an SB3 model, trained or not: for checking a model you
+    trained yourself, ``pe.probe(id).check(value=r.value, policy=r.policy,
+    action=r.action)``. V is the critic's value (PPO, A2C), the smallest
+    critic's Q(s, mu(s)) (SAC, TD3) or max_a Q(s, a) (DQN, whose policy reads
+    as greedy; a Q-value that is not finite reads as diverged)."""
     policy = model.policy
     no_grad = torch.no_grad()
 

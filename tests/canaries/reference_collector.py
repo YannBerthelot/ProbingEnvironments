@@ -26,6 +26,12 @@ FAULTS = {
     "envs_reset_alike": "collect.resets_independent",
     "return_kept_after_truncation": "collect.episode_restart",
     "last_reward_left_out": "collect.episode_return",
+    "stores_a_second_sample": "collect.row_action",
+    "stores_the_pre_step_obs": "collect.row_next_obs",
+    "truncation_flag_dropped": "collect.row_truncated",
+    "running_return_not_updated": "collect.episode_running",
+    "low_edge_clipped_to_minus_one": "collect.box_low",
+    "stores_low_actions_unscaled": "collect.stored_units_low",
 }
 SETUPS = {  # (envs, box, the step at which each env terminates or truncates)
     "plain": (4, (-1.0, 1.0), [None] * 4),
@@ -78,6 +84,8 @@ class ReferenceCollector:
         executed = (
             raw if fault == "box_not_rescaled" else low + (raw + 1) / 2 * (high - low)
         )
+        if fault == "low_edge_clipped_to_minus_one":
+            executed = np.maximum(executed, -1.0)
         out = [e.step(a) for e, a in zip(envs, executed)]
         nxt, reward = np.stack([o[0] for o in out]), np.array([o[1] for o in out])
         term, trunc = np.array([o[2] for o in out]), np.array([o[3] for o in out])
@@ -85,18 +93,27 @@ class ReferenceCollector:
             [e.reset() if t or u else o for e, o, t, u in zip(envs, nxt, term, trunc)]
         )
         stored_next = resets if fault == "stores_the_reset_obs" else nxt
+        if fault == "stores_the_pre_step_obs":
+            stored_next = obs
+        action = executed if fault == "stores_the_box_action" else raw
+        if fault == "stores_low_actions_unscaled":
+            action = np.where(raw < 0, executed, raw)
+        if fault == "stores_a_second_sample" and not uniform:
+            action = np.tanh(policy[0] + np.exp(policy[1]) * rng.normal(size=(n, 2)))
         stored = {
-            "action": executed if fault == "stores_the_box_action" else raw,
+            "action": action,
             "reward": (
                 np.roll(reward, 1) if fault == "rows_shifted_across_envs" else reward
             ),
             "terminated": (
                 term | trunc if fault == "truncation_stored_as_termination" else term
             ),
-            "truncated": trunc,
+            "truncated": (
+                np.zeros_like(trunc) if fault == "truncation_flag_dropped" else trunc
+            ),
             "next_obs": stored_next,
         }
-        after = running + reward
+        after = running if fault == "running_return_not_updated" else running + reward
         last = np.where(
             term | trunc, running if fault == "last_reward_left_out" else after, 0.0
         )
@@ -104,7 +121,12 @@ class ReferenceCollector:
         added = 1 if fault == "counter_counts_calls" else n
         return CollectStep(
             executed=executed,
-            env={"reward": reward, "terminated": term, "truncated": trunc},
+            env={
+                "reward": reward,
+                "terminated": term,
+                "truncated": trunc,
+                "next_obs": nxt,
+            },
             stored=stored,
             next_obs=resets,
             timestep=(timestep, timestep + added),

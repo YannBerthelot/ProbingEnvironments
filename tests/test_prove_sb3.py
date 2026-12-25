@@ -10,10 +10,12 @@ existing tests' n_steps 32 and learning rate 1e-3.
 """
 
 import pytest
+import torch
 from stable_baselines3 import DQN, PPO, SAC
 
 import probing_environments as pe
 from probing_environments.adaptors import SB3
+from probing_environments.adaptors.sb3 import readouts
 from probing_environments.faults import no_discount
 
 pytestmark = pytest.mark.medium
@@ -58,3 +60,21 @@ def test_a_setting_the_library_refuses_is_a_crash_not_a_catch():
     probe = pe.probe("discounting")
     got = pe.run(probe, SB3(PPO, not_a_setting=1.0), pe.provisional(1, ONE))
     assert got.status == "crashed" and "not_a_setting" in got.report
+
+
+def test_a_dqn_whose_q_values_are_nan_reads_as_diverged_not_greedy():
+    # 0.6 read argmax over NaN Q-values as action 0, a false pass on advantage.
+    model = DQN("MlpPolicy", pe.probe("advantage").gymnasium_env(), device="cpu")
+    with torch.no_grad():
+        for param in model.policy.q_net.parameters():
+            param.fill_(float("nan"))
+    got = pe.probe("advantage").check(policy=readouts(model).policy)
+    assert got.status == "diverged", got.report
+
+
+def test_an_untrained_greedy_policy_can_still_pass_advantage():
+    # The positive control is per row (the owner's D24): a DQN whose untrained
+    # greedy policy already picks action 0 on some seeds can pass.
+    dqn = SB3(DQN, learning_starts=100, target_update_interval=100, learning_rate=1e-3)
+    report = pe.run_ladder(dqn, ["advantage"], seeds=(0, 1, 2, 3))
+    assert report.passed, report

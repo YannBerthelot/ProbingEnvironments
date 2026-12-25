@@ -14,7 +14,6 @@ from probing_environments.canaries.checks import CHECKS, run_all
 from probing_environments.canaries.collection import (
     CollectAdaptor,
     CollectStep,
-    collection,
     run_collect,
 )
 from probing_environments.canaries.protocol import (
@@ -49,7 +48,6 @@ __all__ = [
     "UpdateAdaptor",
     "Variants",
     "catch_rate",
-    "collection",
     "run_collect",
     "run_all",
     "score",

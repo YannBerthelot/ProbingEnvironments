@@ -9,12 +9,20 @@ changes to the residuals, whatever the loss's constants (mean or sum, the
 1/2, a per-critic scaling). Every target check is such a ratio against a
 reward shift, which the specification fixes: y moves by reward_scale * delta.
 
-Tolerances, and their history. ``RATIO`` (2 %) was chosen before any run and
-never moved; it is not derived. With a squared loss the ratio is exact to
-float64 rounding, and TQC's quantile-Huber weighting stayed under 1 % in the
-research runs; the wrong answers differ by a factor (gamma, 1 - gamma,
-1/reward_scale) far above it. The entropy check's tolerance is the one set
-after a result: see ``entropy``.
+Tolerances, and their history. A target reading passes within ``RATIO``
+(2 %, chosen before any run and never moved) of its answer, and never within
+half the distance to the nearest named wrong answer: at gamma 0.99, gamma and
+gamma^2 stand 1 % apart, so the cap, not ``RATIO``, decides. With a squared
+loss the ratio is exact to rounding; TQC's quantile-Huber weighting stayed
+under 1 % in the research runs. An adaptor with a ``gamma`` variant is read
+at ``CHECK_GAMMA`` (0.5), where every wrong answer stands far apart, as the
+probes do. Two gradients that must be equal are compared at ``SAME``, set
+from their dtype: float64 rounds at about 1e-16, float32 at about 1e-7, and a
+real fault moves them by order 1. The entropy check's tolerance is the one
+set after a result: see ``entropy``.
+
+Every check compares separate runs, so an adaptor must be repeatable: the
+same ``Run`` gives identical gradients. ``run_all`` checks it first.
 """
 
 import dataclasses
@@ -37,8 +45,10 @@ LOG_2PI = float(np.log(2 * np.pi))
 # E[log cosh z] for z ~ N(0, 1), by Gauss-Hermite quadrature (the tests redo it).
 E_LOG_COSH = 0.374_567
 RATIO = 0.02  # relative, with a floor of 0.05 on the answer's size
-SAME = 1e-9  # two gradients that must be equal, relative, in float64
+SAME = {np.dtype("float64"): 1e-9, np.dtype("float32"): 1e-4}  # relative, by dtype
+CHECK_GAMMA = 0.5  # where gamma, gamma^2, gamma^n, 1 - gamma and 1 stand apart
 QUIET = Edits(quiet=True)
+BLIND = Edits(policy=(0.0, 0.0))  # a policy blind to the state
 
 
 def log_prob_mean(mean: float, log_std: float, dims: int) -> float:
@@ -88,8 +98,28 @@ def response(
     return float(np.dot(moved, reference) / np.dot(reference, reference))
 
 
-def _close(measured: float, want: float) -> bool:
-    return abs(measured - want) < RATIO * max(abs(want), 0.05)
+def _tolerance(want: float, wrong: Sequence[float]) -> float:
+    """``RATIO`` of the answer, never more than half the distance to the
+    nearest named wrong answer."""
+    gaps = [0.5 * abs(want - w) for w in wrong if not np.isclose(w, want)]
+    return min([RATIO * max(abs(want), 0.05), *gaps])
+
+
+def _target_result(name: str, measured: float, want: float, wrong, note="") -> Result:
+    tol = _tolerance(want, wrong)
+    note = f"{note}; tolerance {tol:.4g}".lstrip("; ")
+    return _result(name, abs(measured - want) < tol, measured, want, note)
+
+
+def _gamma(ad: UpdateAdaptor) -> tuple[float, dict]:
+    """The discount to read targets at, and the config that sets it."""
+    if ad.variants.gamma is None:
+        return ad.gamma, {}
+    return CHECK_GAMMA, dict(ad.variants.gamma(CHECK_GAMMA))
+
+
+def _same(a: np.ndarray, b: np.ndarray) -> float:
+    return SAME.get(np.result_type(a, b), SAME[np.dtype("float32")])
 
 
 def _relative(a: np.ndarray, b: np.ndarray, reference: np.ndarray) -> float:
@@ -137,17 +167,27 @@ def discount(ad: UpdateAdaptor, spec: Spec, delta: float = 1e-2) -> list[Result]
     the residual by gamma (1 - terminated) delta, against s delta for the
     reward. A truncated row bootstraps. With the live critics as V (CrossQ),
     the raise also lifts Q(s, a), so the residual moves the other way, by
-    (1 - gamma (1 - terminated)) delta."""
+    (1 - gamma (1 - terminated)) delta. Named wrong answers: discounting
+    twice (gamma^2), no discount (1), a masked bootstrap (0)."""
+    gamma, config = _gamma(ad)
     out = []
     cases = (("live", 0.0, 0.0), ("terminated", 1.0, 0.0), ("truncated", 0.0, 1.0))
     for case, terminated, truncated in cases:
-        base = Run(Batch(terminated=terminated, truncated=truncated), QUIET)
+        base = Run(Batch(terminated=terminated, truncated=truncated), QUIET, config)
         raised = dataclasses.replace(base, edits=Edits(quiet=True, shift=delta))
         measured = response(ad, base, raised, delta=delta)
-        boot = ad.gamma * (1 - terminated)
-        want = boot if spec.next_value == "target" else -(1 - boot)
-        want /= ad.reward_scale
-        out.append(_result(f"discount.{case}", _close(measured, want), measured, want))
+
+        def answer(g: float, ended: float = terminated) -> float:
+            boot = g * (1 - ended)
+            return (
+                boot if spec.next_value == "target" else -(1 - boot)
+            ) / ad.reward_scale
+
+        wrong = (answer(gamma**2), answer(1.0), answer(gamma, 1.0 - terminated))
+        name = f"discount.{case}"
+        out.append(
+            _target_result(name, measured, answer(gamma), wrong, f"gamma {gamma}")
+        )
     return out
 
 
@@ -155,14 +195,18 @@ def n_step(
     ad: UpdateAdaptor, spec: Spec, n: int = 3, delta: float = 1e-2
 ) -> list[Result]:
     """An n-step row bootstraps n steps ahead: its target discounts
-    V(s_{t+n}) by gamma^n, the row's own discount, not by gamma."""
+    V(s_{t+n}) by gamma^n, the row's own discount, not by gamma (nor by
+    gamma^(n+1))."""
     if ad.variants.n_step is None or spec.next_value != "target":
         return [_skipped("discount.n_step", "no n-step setting")]
-    base = Run(Batch(discount=ad.gamma**n), QUIET, ad.variants.n_step(n))
+    gamma, config = _gamma(ad)
+    config = {**config, **ad.variants.n_step(n)}
+    base = Run(Batch(discount=gamma**n), QUIET, config)
     raised = dataclasses.replace(base, edits=Edits(quiet=True, shift=delta))
     measured = response(ad, base, raised, delta=delta)
-    want = ad.gamma**n / ad.reward_scale
-    return [_result("discount.n_step", _close(measured, want), measured, want)]
+    want = gamma**n / ad.reward_scale
+    wrong = (gamma / ad.reward_scale, gamma ** (n + 1) / ad.reward_scale)
+    return [_target_result("discount.n_step", measured, want, wrong, f"n = {n}")]
 
 
 def entropy(
@@ -175,18 +219,16 @@ def entropy(
     """The soft target subtracts alpha log pi(a'|s'), a' ~ pi(s') through
     tanh: with a state-blind policy of known mean and narrow spread, raising
     alpha by delta moves the residual by gamma E[log pi] delta, against
-    s delta for a reward shift. Read on update ``spec.alpha_from``."""
+    s delta for a reward shift. Read on update ``spec.alpha_from``. On a
+    terminated row the whole bootstrap goes, the entropy term with it: there
+    the same raise moves nothing."""
     log_std = _narrow(ad)
-    base = Run(
-        edits=Edits(quiet=True, policy=(mean, log_std), alpha=alpha),
-        updates=spec.alpha_from,
-    )
-    warmer = dataclasses.replace(
-        base, edits=dataclasses.replace(base.edits, alpha=alpha + delta)
-    )
-    measured = response(ad, base, warmer, delta=delta)
+    if log_std > -2.0:
+        note = f"the policy's spread floor ({ad.min_log_std}) is too wide for the closed form"
+        return [_skipped("entropy.target", note), _skipped("entropy.terminated", note)]
+    gamma, config = _gamma(ad)
     expected_log_prob = log_prob_mean(mean, log_std, ad.dims)
-    want = -ad.gamma * expected_log_prob / ad.reward_scale
+    want = -gamma * expected_log_prob / ad.reward_scale
     # Set after a result, so read it with care: it began as a fixed 5 %, and a
     # correct 1-D agent (TorchRL's SAC, spread floored at 0.1) then read 6.9 %
     # off on sampling noise alone. The faults it must still flag at 2-D: no
@@ -195,50 +237,87 @@ def entropy(
     # The batch's own noise: the mean over the rows of sum_dims z^2 / 2 has a
     # standard error of sqrt(dims / (2 rows)). Four of them, or 5 % (the
     # closed form takes the tanh correction at the mean), whichever is larger.
-    noise = 4 * ad.gamma * np.sqrt(ad.dims / (2 * ad.rows)) / ad.reward_scale
+    # An entropy term left undiscounted reads 1/gamma of the answer: double at
+    # gamma 0.5 (with a gamma variant), but within 5 % above gamma 0.95.
+    noise = 4 * gamma * np.sqrt(ad.dims / (2 * ad.rows)) / ad.reward_scale
     tolerance = max(0.05 * abs(want), float(noise))
-    note = f"E log pi = {expected_log_prob:.3f}, tolerance {tolerance:.3f}"
-    ok = abs(measured - want) < tolerance
-    return [_result("entropy.target", ok, measured, want, note)]
+    if tolerance >= 0.5 * abs(want):
+        note = f"sampling noise ({tolerance:.3g}) hides the answer ({want:.3g})"
+        return [_skipped("entropy.target", note), _skipped("entropy.terminated", note)]
+    out = []
+    for name, terminated in (("entropy.target", 0.0), ("entropy.terminated", 1.0)):
+        base = Run(
+            Batch(terminated=terminated),
+            Edits(quiet=True, policy=(mean, log_std), alpha=alpha),
+            config,
+            spec.alpha_from,
+        )
+        warmer = dataclasses.replace(
+            base, edits=dataclasses.replace(base.edits, alpha=alpha + delta)
+        )
+        measured = response(ad, base, warmer, delta=delta)
+        goal = 0.0 if terminated else want
+        note = f"E log pi = {expected_log_prob:.3f}, tolerance {tolerance:.3f}"
+        out.append(
+            _result(name, abs(measured - goal) < tolerance, measured, goal, note)
+        )
+    return out
 
 
 def combine(ad: UpdateAdaptor, spec: Spec, delta: float = 1e-2) -> list[Result]:
-    """Raising one critic's next value by delta moves the other critics'
-    residuals by what the combination passes on: nothing for a minimum (the
-    raised critic is never below the rest), gamma n / (kept) delta for TQC,
-    where n of the raised critic's atoms stay among those kept."""
-    others = list(range(1, spec.critics))
-    base = Run(edits=QUIET, config=ad.variants.all_critics)
+    """Raising one critic's next value by delta moves every critic's
+    residual, the raised one's included, by what the combination passes on:
+    nothing for a minimum (the raised critic is never below the rest), and
+    gamma n / (kept) delta for TQC, where n of the raised critic's atoms stay
+    among those kept. Critics that each bootstrap from their own target (no
+    combination at all) move the raised one by gamma delta. With the live
+    critics as V (CrossQ), the raised critic's own Q(s, a) rises by delta. The critic count
+    is read from the library's gradients; ``spec.quantiles`` and
+    ``spec.dropped`` must describe its configuration."""
+    gamma, config = _gamma(ad)
+    base = Run(edits=QUIET, config={**ad.variants.all_critics, **config})
+    critics = len(_bias(ad, base))
     raised = dataclasses.replace(
         base, edits=Edits(quiet=True, shift=delta, shift_members=[0])
     )
-    measured = response(ad, base, raised, members=others, delta=delta)
-    want = 0.0
+    measured = response(ad, base, raised, delta=delta)
+    share = 0.0
     if spec.combine == "truncated":
-        kept = spec.critics * (spec.quantiles - spec.dropped)
-        staying = max(spec.quantiles - spec.dropped * spec.critics, 0)
-        want = ad.gamma * staying / kept / ad.reward_scale
-    name = f"combine.{spec.combine}"
-    return [_result(name, _close(measured, want), measured, want)]
+        kept = critics * (spec.quantiles - spec.dropped)
+        share = max(spec.quantiles - spec.dropped * critics, 0) / kept
+    # With the live critics as V (CrossQ) the raise also lifts the raised
+    # critic's own Q(s, a): across all critics, a least-squares ratio of
+    # -1/critics. Per-critic targets move only the raised critic, by gamma.
+    own = 1.0 / critics if spec.next_value == "online" else 0.0
+    want = (gamma * share - own) / ad.reward_scale
+    wrong = ((gamma / critics - own) / ad.reward_scale,)
+    note = f"{critics} critics"
+    return [_target_result(f"combine.{spec.combine}", measured, want, wrong, note)]
 
 
 def next_state(ad: UpdateAdaptor, spec: Spec, scale: float = 0.1) -> list[Result]:
     """The target reads s' through the critics: with a policy blind to the
     state, changing s' still moves the critics' gradient on live rows, and
-    moves nothing on terminated rows (unless batch statistics tie rows)."""
+    moves nothing on terminated rows (unless batch statistics tie rows). The
+    whole critic gradient is read: its output bias alone sums a zero-mean
+    change over the rows, which can cancel."""
     out = []
     for case, terminated in (("live", 0.0), ("terminated", 1.0)):
         name = f"next_state.{case}"
         if terminated and spec.rows_coupled:
             out.append(_skipped(name, "batch statistics tie rows (by design)"))
             continue
-        blind = Edits(policy=(0.0, 0.0))
-        start = _bias(ad, Run(Batch(terminated=terminated), blind))
-        moved = _bias(ad, Run(Batch(terminated=terminated, next_obs=scale), blind))
-        paid = _bias(ad, Run(Batch(terminated=terminated, reward=scale), blind))
+
+        def critic(batch: Batch) -> np.ndarray:
+            return _grad(ad.run(Run(batch, BLIND)), "critic").flat
+
+        start = critic(Batch(terminated=terminated))
+        moved = critic(Batch(terminated=terminated, next_obs=scale))
+        paid = critic(Batch(terminated=terminated, reward=scale))
         relative = _relative(moved, start, paid - start)
-        # 1e-3 and 1e-6: a live row's response is of order 1, a masked row's is 0.
-        ok = relative < 1e-6 if terminated else relative > 1e-3
+        # 1e-3 and the dtype's rounding: a live row's response is of order 1,
+        # a masked row's is 0.
+        ok = relative < _same(start, moved) if terminated else relative > 1e-3
         out.append(_result(name, ok, relative, "0" if terminated else ">1e-3"))
     return out
 
@@ -258,7 +337,7 @@ def rows_mix(ad: UpdateAdaptor, spec: Spec, scale: float = 0.5) -> list[Result]:
     moved = critic(dataclasses.replace(one_ended, next_obs=scale, next_obs_rows=[0]))
     paid = critic(dataclasses.replace(one_ended, reward=scale))
     relative = _relative(moved, start, paid - start)
-    return [_result("rows_mix", relative < SAME, relative, 0.0)]
+    return [_result("rows_mix", relative < _same(start, moved), relative, 0.0)]
 
 
 def actor_reads(ad: UpdateAdaptor, spec: Spec) -> list[Result]:
@@ -269,8 +348,9 @@ def actor_reads(ad: UpdateAdaptor, spec: Spec) -> list[Result]:
     if scale is None:
         note = "the adaptor cannot vary the critics' step alone"
         return [_skipped("actor_reads", note, spec.actor_reads)]
-    slow = _grad(ad.run(Run(config=scale(1.0))), "actor").flat
-    fast = _grad(ad.run(Run(config=scale(10.0))), "actor").flat
+    # On the first update the actor steps on (``spec.delay``).
+    slow = _grad(ad.run(Run(config=scale(1.0), updates=spec.delay)), "actor").flat
+    fast = _grad(ad.run(Run(config=scale(10.0), updates=spec.delay)), "actor").flat
     reads = "current" if np.allclose(slow, fast, rtol=1e-7, atol=1e-12) else "stepped"
     return [_result("actor_reads", reads == spec.actor_reads, reads, spec.actor_reads)]
 
@@ -330,7 +410,8 @@ def normalised_inputs(
     for kind in kinds:
         a, b = _grad(here, kind).flat, _grad(there, kind).flat
         relative = _relative(b, a, a)
-        out.append(_result(f"normalised_inputs.{kind}", relative < SAME, relative, 0.0))
+        same = _same(a, b)
+        out.append(_result(f"normalised_inputs.{kind}", relative < same, relative, 0.0))
     return out
 
 
@@ -356,6 +437,20 @@ def run_all(
     """Every check on one adaptor. A check that raises is ``crashed``, with
     the error in ``measured``: never a pass, and never a catch."""
     out: list[Result] = []
+    if checks is None:  # the full set compares runs: they must repeat
+        first, second = (ad.run(Run()) for _ in range(2))
+        flat = [[g.flat for g in step.grads] for step in first]
+        again = [[g.flat for g in step.grads] for step in second]
+        if not all(
+            len(x) == len(y)
+            and all(np.array_equal(u, v, equal_nan=True) for u, v in zip(x, y))
+            for x, y in zip(flat, again)
+        ):
+            note = (
+                "two runs of the same Run gave different gradients: every check"
+                " compares runs, so fix the adaptor's seeds and keys first"
+            )
+            return [Result("repeatable", "not_tested", False, True, note)]
     for check in CHECKS if checks is None else checks:
         try:
             out += check(ad, spec)

@@ -86,8 +86,11 @@ class Report:
         return "\n".join(lines)
 
     def raise_on_failure(self, strict: bool = False) -> None:
-        """Raise ``ProbeFailure`` if any probe failed (or, when ``strict``,
-        was not tested)."""
+        """Raise ``ProbeFailure`` if any probe failed, or, when ``strict``,
+        was not tested. Otherwise raise ``ProbeSkipped`` if no probe passed:
+        a ladder that tested nothing is never a green test."""
         bad = FAILED + (("not_tested",) if strict else ())
         if any(v.status in bad for _, v in self.rows):
             raise ProbeFailure(str(self))
+        if not any(v.status == "passed" for _, v in self.rows):
+            raise ProbeSkipped(f"no probe was tested\n{self}")

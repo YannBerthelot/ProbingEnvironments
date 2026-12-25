@@ -15,6 +15,7 @@ Contract (the probes' docstrings and README, derived by hand):
   flagged, diverged and crashed, ``ProbeSkipped`` on not_tested.
 """
 
+import inspect
 import unittest
 
 import numpy as np
@@ -151,3 +152,101 @@ def test_an_unknown_probe_lists_the_valid_ids():
 def test_every_ladder_probe_exists_and_each_env_has_one_id():
     assert set(pe.LADDER + pe.CONTINUOUS_LADDER) <= set(pe.ids())
     assert {pe.probe(i).spec.id for i in pe.LADDER} == {s.id for s in specs.DISCRETE}
+
+
+# --- review fixes, 2026-12-26 ----------------------------------------------------
+
+
+@pytest.mark.parametrize("probe_id", list(pe.ids()))
+@pytest.mark.parametrize("gamma", [0.0, 1.0, 1.5])
+def test_every_probe_refuses_a_gamma_outside_zero_one(probe_id, gamma):
+    with pytest.raises(ValueError, match="gamma"):
+        pe.probe(probe_id, gamma)
+
+
+@pytest.mark.parametrize(
+    "probs", [0.95, [0.92, 0.92], [0.95, 0.0], [1.2, -0.2], [0.95, 0.03, 0.02]]
+)
+def test_a_policy_that_is_not_one_probability_per_action_is_an_error(probs):
+    with pytest.raises(ValueError, match="one probability per action"):
+        pe.probe("advantage").check(policy=lambda obs: probs)
+
+
+def test_a_policy_with_nan_is_diverged_not_a_choice():
+    got = pe.probe("advantage").check(policy=lambda obs: [np.nan, np.nan])
+    assert got.status == "diverged"
+
+
+def test_a_memory_readout_must_give_one_value_per_observation():
+    with pytest.raises(ValueError, match="one value per observation"):
+        pe.probe("memory").check(memory=lambda seq: [1.0])
+
+
+def test_coupling_continuous_bounds_the_value_from_above():
+    # 0.6 accepted any V >= 0.8, so V = 100 (a bootstrap past the end) passed.
+    got = pe.probe("coupling-continuous").check(
+        action=lambda o: o, value=lambda o: 100.0
+    )
+    assert got.status == "flagged"
+
+
+def test_discounting_names_the_ignored_done_mask_on_v0():
+    g = 0.8
+    reading = {0.0: g / (1 - g**2), 1.0: 1 / (1 - g**2)}
+    got = pe.probe("discounting").check(value=critic(reading))
+    assert "nearest 'done mask ignored'" in got.report.splitlines()[1]
+
+
+def test_a_report_that_tested_nothing_is_skipped_not_green():
+    with pytest.raises(unittest.SkipTest):
+        Report(
+            [("memory", Verdict("not_tested", "no memory readout"))]
+        ).raise_on_failure()
+    Report(
+        [("value-loss", Verdict("passed", "")), ("memory", Verdict("not_tested", ""))]
+    ).raise_on_failure()  # something was tested and nothing failed
+
+
+def test_the_default_ladder_runs_both_action_spaces():
+    default = inspect.signature(pe.run_ladder).parameters["probes"].default
+    assert tuple(default) == pe.LADDER + pe.CONTINUOUS_LADDER
+    assert "saturation" not in default
+
+
+def test_run_ladder_refuses_a_budget_for_no_probe():
+    with pytest.raises(KeyError, match="value_loss"):
+        pe.run_ladder(object(), ["value-loss"], budgets={"value_loss": 10})
+
+
+class Recording:
+    """A fake agent: exact answers after training, and a log of what it was
+    asked to train."""
+
+    def __init__(self):
+        self.asked = []
+
+    def train(self, task):
+        self.asked.append((task.probe.id, task.seed, task.budget, task.gamma))
+        values, obs = task.probe.spec.values(task.gamma), task.probe.spec.obs
+        return pe.Readouts(
+            value=lambda o: values[obs.index(float(o[0]))] if task.budget else 0.0,
+            updates=task.budget,
+        )
+
+
+def test_run_ladder_trains_these_seeds_at_these_budgets_before_and_after():
+    agent = Recording()
+    report = pe.run_ladder(
+        agent, ["value-loss", "backprop"], seeds=(3, 5), budgets={"backprop": 77}
+    )
+    assert report.passed, report
+    assert set(agent.asked) == {
+        ("value-loss", 3, 0, 0.5),
+        ("value-loss", 5, 0, 0.5),
+        ("value-loss", 3, 2000, 0.5),
+        ("value-loss", 5, 2000, 0.5),
+        ("backprop", 3, 0, 0.5),
+        ("backprop", 5, 0, 0.5),
+        ("backprop", 3, 77, 0.5),
+        ("backprop", 5, 77, 0.5),
+    }
