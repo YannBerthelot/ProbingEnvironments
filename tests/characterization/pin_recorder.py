@@ -75,6 +75,10 @@ GYMNASIUM_CLASSES = [
     "PolicyAndValueEnv",
     "PolicyAndValueEnvContinuous",
     "TwoChoiceMDP",
+    "RecurrentValueEnv",
+    "ValueLossOrOptimizerEnvContinuous",
+    "ValueBackpropEnvContinuous",
+    "RewardDiscountingEnvContinuous",
 ]
 # Modules whose ``env_list`` Ajax iterates over.
 ENV_LIST_MODULES = [
@@ -523,6 +527,8 @@ def discover_env_ids():
                 isinstance(value, type)
                 and issubclass(value, environment.Environment)
                 and value.__module__.startswith("probing_environments")
+                # an environment, not the base its classes are generated from
+                and getattr(value, "probe_spec", None) is not None
                 and not name.startswith("_")
             ):
                 found.add(f"gymnax:{module}.{name}")
@@ -531,6 +537,7 @@ def discover_env_ids():
             isinstance(value, type)
             and issubclass(value, gymnasium.Env)
             and value.__module__.startswith("probing_environments")
+            and getattr(value, "probe_spec", None) is not None
         ):
             found.add(f"gymnasium:{GYMNASIUM_MODULE}.{name}")
     return found

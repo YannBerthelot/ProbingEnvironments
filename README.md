@@ -1,8 +1,8 @@
 <h1 align="center">ProbingEnvironments</h1>
 
 <p align="center">
-  <b>Find the bug in your RL agent without a long training run.</b><br/>
-  Tiny environments with known answers: train your agent on one for a few thousand steps, and a wrong answer points at the part that is broken.
+  <b>Known-answer tests for deep RL agents.</b><br/>
+  Tiny environments whose right values and actions follow from their rules, and checks of a single update against the algorithm's paper. A wrong answer points at the part that is broken, in seconds, without a long training run.
 </p>
 
 <p align="center">
@@ -18,200 +18,248 @@
   <a href="#install">Install</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#the-probes">The probes</a> ·
-  <a href="#reading-a-failure">Reading a failure</a> ·
-  <a href="#connecting-your-agent">Connecting your agent</a> ·
+  <a href="#reading-a-result">Reading a result</a> ·
+  <a href="#connecting-your-library">Connecting your library</a> ·
   <a href="https://yannberthelot.github.io/ProbingEnvironments/">Documentation</a>
 </p>
 
-A deep-RL agent that learns CartPole slowly, or not at all, can have a dozen
-causes, and some bugs hide others. ProbingEnvironments takes them apart.
-Each environment is small enough that the right value or action is known in
-closed form, and each one tests a single part of an actor-critic agent: the
-value loss, backpropagation, discounting, the policy update, the coupling
-between actor and critic, memory. Run them in order, and the first one that
-fails tells you where to look.
+A deep-RL agent that learns slowly, or not at all, can have a dozen causes,
+and some bugs hide others. ProbingEnvironments takes them apart at two
+depths:
 
-- **Known answers**: the probes use one- and two-step episodes whose correct
-  values and actions follow from the rules of the environment, with nothing
-  to tune and no baseline to run.
-- **Cheap**: most checks train for a few thousand environment steps, seconds
-  on a CPU, so they fit in a unit test suite and run on every change.
-- **Two APIs**: [gymnax](https://github.com/RobertTLange/gymnax) 1.0
-  environments for JAX agents (`jit` and `vmap` them with the agent), and
-  [Gymnasium](https://github.com/Farama-Foundation/Gymnasium) ones for the
-  rest.
-- **Premade checks**: each trains your agent through a small adaptor and
-  fails with the expected and the measured value. An adaptor for
-  [Stable-Baselines3](https://github.com/DLR-RM/stable-baselines3) is
-  included, and a template shows how to write yours.
+- **Probes** train your agent briefly on a one- or two-step environment
+  whose correct value or action is known in closed form. Each tests one part
+  of an agent: the value loss, backpropagation, discounting, the policy
+  update, the coupling of actor and critic, memory. Run them in order: the
+  first that fails tells you where to look.
+- **Canaries** need no training at all. They feed one update a chosen batch
+  and compare its gradients and parameter moves with the algorithm's paper:
+  the discount on terminated and truncated rows, the entropy term, how the
+  critics combine, who trains when. They cover SAC, REDQ, TQC and CrossQ, and
+  the collection step of any off-policy agent.
 
-[Ajax](https://github.com/YannBerthelot/Ajax)'s probe suite is built on these
-environments.
+Both read an answer derived from the rules, never from a run, and both come
+with planted bugs that the package's own tests require them to catch.
 
 ## Install
 
 ```bash
-pip install probing-environments
-# with the premade Stable-Baselines3 adaptor
-pip install "probing-environments[sb3]"
+pip install probing-environments            # NumPy + Gymnasium only
+pip install "probing-environments[jax]"     # adds the gymnax environments
+pip install "probing-environments[sb3]"     # adds the Stable-Baselines3 adaptor
 ```
 
-Version 0.6.0 and later need gymnax 1.0 or newer, and Python 3.11 to 3.14.
-To install `main`, whose documentation is the site's `dev` version:
-
-```bash
-pip install "git+https://github.com/YannBerthelot/ProbingEnvironments"
-```
+The core installs no deep-learning framework, and importing it loads none.
+Python 3.11 to 3.14.
 
 ## Quickstart
 
-Every snippet in this README runs as written: the test suite executes them
-(`tests/test_readme.py`).
+Every snippet in this README runs as written, each in a fresh Python
+process: the test suite executes them that way.
 
-### Check an agent
-
-Each check trains the agent briefly on one environment and asserts that it
-reaches the known answer.
+### Test a Stable-Baselines3 agent
 
 ```python
 from stable_baselines3 import PPO
 
-from probing_environments.adaptors.sb3 import (
-    get_gamma,
-    get_policy,
-    get_value,
-    init_agent,
-    train_agent,
-)
-from probing_environments.checks import (
-    check_actor_and_critic_coupling,
-    check_advantage_policy,
-    check_backprop_value_net,
-    check_loss_or_optimizer_value_net,
-    check_reward_discounting,
-)
+import probing_environments as pe
+from probing_environments.adaptors import SB3
 
-AGENT = PPO
-BUDGET = 2_000  # environment steps per check
-
-check_loss_or_optimizer_value_net(
-    AGENT, init_agent, train_agent, get_value, budget=BUDGET
-)
-check_backprop_value_net(AGENT, init_agent, train_agent, get_value, budget=BUDGET)
-check_reward_discounting(
-    AGENT, init_agent, train_agent, get_value, get_gamma, budget=BUDGET
-)
-check_advantage_policy(AGENT, init_agent, train_agent, get_policy, budget=BUDGET)
-check_actor_and_critic_coupling(
-    AGENT, init_agent, train_agent, get_policy, get_value, budget=BUDGET
-)
+agent = SB3(PPO, n_steps=32, batch_size=32, learning_rate=1e-3)
+report = pe.run_ladder(agent)  # both ladders, 8 seeds each, about 90 s on a CPU
+print(report)
+report.raise_on_failure()  # the line that makes it a test
 ```
 
-Put these calls in your unit tests and keep them there: they catch
-regressions as cheaply as they catch the first bug.
+`run_ladder` runs the discrete ladder (`pe.LADDER`) then the continuous one
+(`pe.CONTINUOUS_LADDER`); a probe the agent cannot run, such as `memory` for
+a feed-forward agent or a discrete probe for SAC, is `not_tested`. Pass a
+list of probe ids to run fewer, `seeds=` to change the seeds and `budgets=`
+(probe id to steps) to change a budget. Settings are yours:
+`SB3(algo, policy="MlpPolicy", n_envs=1, **settings)` sets only the discount,
+the seed and `device="cpu"` (which your settings may override), so pick a
+rollout that fits the probe's budget (2,000 steps for most).
+
+### Check your own training loop
+
+Train on the probe's environment however you like, then hand `check` a
+function that reads your critic or actor on a raw observation.
+
+```python
+import gymnasium as gym
+import numpy as np
+
+import probing_environments as pe
+
+probe = pe.probe("discounting")  # gamma 0.8: V(0) = 0.8 and V(1) = 1
+env = gym.make("ProbingEnvironments/Discounting-v0")
+
+# Stand-in for your agent: tabular TD(0) at the probe's discount.
+values = {0.0: 0.0, 1.0: 0.0, 2.0: 0.0}
+for episode in range(300):
+    obs, _ = env.reset(seed=episode)
+    done = False
+    while not done:
+        nxt, reward, terminated, truncated, _ = env.step(0)
+        target = reward + probe.gamma * (0.0 if terminated else values[float(nxt[0])])
+        values[float(obs[0])] += 0.1 * (target - values[float(obs[0])])
+        obs, done = nxt, terminated or truncated
+
+result = probe.check(value=lambda obs: values[float(obs[0])])
+print(result.status)  # passed
+result.raise_on_failure()
+
+# The same loop without discounting reads V(0) = 1: flagged, and named.
+print(probe.check(value=lambda obs: 1.0).report)
+```
 
 ### Use an environment directly
 
-The gymnax environments follow the gymnax 1.0 API: `step` returns six
-values, with a time limit reported as `truncated`, apart from `terminated`.
-
 ```python
+import gymnasium as gym
 import jax
 
-from probing_environments.gymnax_envs import RewardDiscountingEnv
+import probing_environments as pe
 
-env = RewardDiscountingEnv()
-params = env.default_params
+genv = gym.make("ProbingEnvironments/Coupling-v0")  # Gymnasium, NumPy only
+env, params = pe.make("coupling")                     # gymnax 1.0, needs [jax]
 obs, state = env.reset(jax.random.PRNGKey(0), params)
 obs, state, reward, terminated, truncated, info = env.step(
     jax.random.PRNGKey(1), state, 0, params
 )
 ```
 
-The discrete environments are in `probing_environments.gymnax_envs`, the
-continuous-action ones in `probing_environments.gymnax_envs.continuous_actions`
-and the Gymnasium ones in `probing_environments.envs`.
+`pe.make(id, legacy_step=True)` returns gymnax's five-value step, for JAX
+loops written before gymnax 1.0. The classes are importable too, from
+`probing_environments.envs` (Gymnasium) and `probing_environments.gymnax_envs`
+(gymnax), under the same names as in 0.6.
+
+### Check one update, with no training
+
+The canaries drive your update through a small adaptor: one method,
+`run(run)`, that builds the agent from a fixed seed, puts its networks in
+the configuration the canary asks for, runs the update on the batch it
+describes and returns the gradients and parameters. See
+[Canaries and probes](https://yannberthelot.github.io/ProbingEnvironments/latest/canaries/)
+for the adaptor and the list of checks; the package's tests hold a complete
+one, for a small agent written from the SAC, REDQ, TQC and CrossQ papers.
 
 ## The probes
 
-Run them in this order: each assumes the ones before it pass. The checks
-train with a discount of γ = 0.5 (set by the check, or the adaptor's
-default). The discrete checks accept a value within 0.1 of the answer, or
-within 10% when that is larger.
+Run them in this order: each assumes the ones before it pass. Every probe
+but memory also has a continuous-action version, `<id>-continuous` (actions
+in [-1, 1]; Gymnasium id `ProbingEnvironments/<Id>Continuous-v0`).
 
-| | Check | Environment | The agent must learn | If it fails, look at |
+| Probe | Gymnasium id | Environment | A correct agent reads | If it fails, look at |
 |---|---|---|---|---|
-| 1 | `check_loss_or_optimizer_value_net` | `ValueLossOrOptimizerEnv`: one observation, one step, reward 1 | V = 1 | the value loss or the optimiser |
-| 2 | `check_backprop_value_net` | `ValueBackpropEnv`: observation 0 or 1, reward equal to it, one step | V(0) = 0 and V(1) = 1 | backpropagation through the value network |
-| 3 | `check_reward_discounting` | `RewardDiscountingEnv`: two steps, reward 1 at the end | V(first) = γ and V(second) = 1 | discounting and bootstrapping |
-| 4 | `check_advantage_policy` | `AdvantagePolicyLossPolicyUpdateEnv`: two actions, one step, action 0 pays more | P(action 0) > 0.9 | the advantage, the policy loss or the policy update |
-| 5 | `check_actor_and_critic_coupling` | `PolicyAndValueEnv`: a random observation, and the action that matches it pays | the matching action with P > 0.9, and V = 1 for both observations | the batching that feeds the networks, for example stale data in the value net |
-| 6 | `check_recurrent_agent` | `RecurrentValueEnv` (gymnax): the first observation, 0 or 1, is the reward two steps later | V at the last step equals the first observation | the memory, or how the hidden state is carried |
+| `value-loss` | `ProbingEnvironments/ValueLoss-v0` | one observation, one step, reward 1 | V = 1 | the value loss or the optimiser |
+| `backprop` | `ProbingEnvironments/Backprop-v0` | observation 0 or 1, reward equal to it | V(0) = 0, V(1) = 1 | backpropagation, or what the critic observes |
+| `discounting` | `ProbingEnvironments/Discounting-v0` | 0, then 1, then the end; reward 1 at the end | V(0) = γ, V(1) = 1 | discounting, the done mask, the bootstrap |
+| `advantage` | `ProbingEnvironments/Advantage-v0` | two actions; action 0 pays 1, action 1 pays 0 | P(action 0) ≥ 0.9 | the advantage, the policy loss or update |
+| `coupling` | `ProbingEnvironments/Coupling-v0` | observation 0 or 1; the matching action pays 1 | P(match) ≥ 0.9 and V = 1 | how the actor and critic are fed |
+| `memory` | `ProbingEnvironments/Memory-v0` | the first observation is the reward two steps later | V(middle) = first observation | the memory, or how hidden state is carried |
+| `saturation` | `ProbingEnvironments/AdvantageContinuous-v0` | `advantage-continuous`, asked for action ≥ 0.98 in 50,000 steps | | log-probabilities recomputed through tanh's inverse |
 
-Continuous-action agents run `check_advantage_policy_continuous` (the
-action must reach 0.9) and `check_actor_and_critic_coupling_continuous` (the
-action takes the sign of the observation, and V ≥ 0.8) on the continuous
-versions of probes 4 and 5. `check_boundary_action_saturation` asks more of
-probe 4: the action must reach 0.98 within its default 50,000 steps. An
-on-policy agent that recomputes log-probabilities by inverting its tanh
-stalls near 0.95.
+`TwoChoiceMDP` (`ProbingEnvironments/TwoChoice-v0`), two reward cycles of
+average reward 1/5 and 2/5, is there for average-reward agents; it has no
+probe yet.
 
-`TwoChoiceMDP` (two reward cycles of gains 1/5 and 2/5) is there for
-average-reward agents. Its check, `check_average_reward`, is unfinished and
-does not run on the gymnax version.
+Each value is checked two-sided, within half the distance to the nearest
+known wrong answer (at most 0.1), and a failure names that wrong answer:
+*"V(0): wants [0.720, 0.880]; read 1.000, nearest 'no discount'"*. Two
+answers are intervals instead: a probability or action threshold, and
+`coupling-continuous`'s V, which must lie in [0.8, 1.1] because a stochastic
+policy earns a little under 1. The discounting probe trains at γ = 0.8, the
+others at 0.5; `pe.probe(id, gamma)` picks another.
 
-## Reading a failure
+## Reading a result
 
-A failing check raises `AssertionError` with the expected and the measured
-value. Probes 1 to 4 also name the part most likely at fault, for example
-*"There is most likely a problem with your reward discounting"*.
+A check ends in one of five states:
 
-- **Start from the first failing probe.** A broken value loss can make later
-  probes fail too, so their failures say little until it is fixed.
-- **Read the measured value, not only the verdict.** V = 2 on probe 1 means
-  the agent bootstraps past the end of the episode; V = 0.5 on both
-  observations of probe 2 means it does not see the observation.
-- **Give it a larger budget before blaming a bug.** A value that moves
-  steadily towards the answer, but too slowly, points at the learning rate
-  or the budget rather than at the code.
-
-## Connecting your agent
-
-A check drives your agent through a few functions, so it needs no change to
-your code:
-
-| Function | What it does |
+| Status | Meaning |
 |---|---|
-| `init_agent(agent, env, run_name, gamma, learning_rate, num_envs, budget)` | builds the agent on the probe environment class it is given |
-| `train_agent(agent, budget)` | trains it for `budget` environment steps |
-| `get_value(agent, obs)` | the critic's value of an observation |
-| `get_policy(agent, obs)` | the action probabilities (discrete actions) |
-| `get_action(agent, obs[, key])` | the action, for continuous actions; the gymnax checks pass a PRNG key |
-| `get_gamma(agent)` | the agent's discount factor |
-| `init_hidden_state()`, `compute_next_critic_hidden(agent, obs, done, hidden)`, `get_value_recurrent(agent, obs, done, hidden)` | the memory, for probe 6 only |
+| `passed` | every seed's every reading is inside its interval |
+| `flagged` | a reading is outside: look at it, starting with the first flagged probe |
+| `diverged` | a reading is not finite |
+| `not_tested` | no verdict: the agent lacks a readout or the action space, no update ran, or the probe could not have failed |
+| `crashed` | training raised; the error is in the report |
 
-`probing_environments.adaptors.sb3` implements them for Stable-Baselines3.
-[`adaptors/template.py`](https://github.com/YannBerthelot/ProbingEnvironments/blob/main/src/probing_environments/adaptors/template.py)
-documents `init_agent`, `train_agent`, `get_value`, `get_policy` and
-`get_gamma` for writing your own; the continuous checks also need
-`get_action`, and a `budget` argument on `init_agent`. With an adaptor for a JAX agent,
-pass `gymnax=True` to a check to train on the gymnax version of its
-environment.
+There is no vote: every seed must train and pass. A seed outside is first
+retrained at twice the budget; one that comes inside was slow, not wrong,
+and the report says so. A bug that reads a wrong answer reads it at any
+budget. The probe must also have been able to fail: before training, at
+least one seed must read some answer wrong.
 
-## Documentation
+A verdict's `raise_on_failure()` raises `ProbeFailure`, an
+`AssertionError`, for `flagged`, `diverged` and `crashed`, and
+`ProbeSkipped` (pytest shows it as a skip) for `not_tested`. A report's
+raises `ProbeFailure` if any probe failed, and `ProbeSkipped` if no probe
+passed, so a ladder that tested nothing never reads green; with
+`strict=True`, any `not_tested` probe fails it too.
 
-The [documentation site](https://yannberthelot.github.io/ProbingEnvironments/)
-has this guide and the
-[changelog](https://yannberthelot.github.io/ProbingEnvironments/latest/changelog/),
-one version per release; `dev` follows `main`.
+The rule that turns readings into a verdict, `pe.provisional`, is not yet a
+stable promise: it holds only what every candidate rule shares, and a frozen
+rule will replace it.
 
-## Roadmap
+## Connecting your library
 
-Planned for 0.7.0: environments that observe something informative and
-declare the action box they pay on, more probes (time limits, credit through
-a delayed reward, multi-dimensional actions, memory in the actor, stochastic
-rewards, average reward), and a report that names the likely cause from the
-probes' results.
+`run_ladder` needs one method from your library: train a fresh agent on a
+task and return what it can be asked.
+
+```python
+import probing_environments as pe
+
+
+class Oracle:
+    """A stand-in that knows the answers; yours trains on task.env."""
+
+    def train(self, task):
+        spec, trained = task.probe.spec, task.budget > 0
+        values = spec.values(task.gamma)  # exact, solved from the table
+
+        def value(obs):
+            return values[spec.obs.index(float(obs[0]))] if trained else 0.0
+
+        def policy(obs):  # action 0 is the better one on "advantage"
+            return [1.0, 0.0] if trained else [0.5, 0.5]
+
+        return pe.Readouts(value=value, policy=policy, updates=task.budget)
+
+
+report = pe.run_ladder(Oracle(), ["value-loss", "backprop", "discounting", "advantage"])
+assert report.passed, report
+```
+
+A `task` carries the probe (`task.probe`, with its `id`, `gamma` and
+`budget`), the Gymnasium environment class (`task.env`; the gymnax one
+through `task.make_gymnax()`), the seed, the budget in environment steps (0
+means untrained: the runner reads every probe before training too) and the
+discount to train at. A `Readouts` field the agent cannot give stays
+`None`, and the probes that need it are `not_tested`:
+
+- `value(obs)`: V of a raw observation, a number;
+- `policy(obs)`: one probability per action, summing to 1 (anything else is
+  an error, never read as an answer);
+- `action(obs)`: the deterministic continuous action;
+- `memory(observations)`: V along a sequence of observations, one value per
+  observation, the agent's memory carried along;
+- `updates`: the number of gradient updates run. The runner needs it, so
+  that a run that did not train cannot pass; without it every probe is
+  `not_tested` and the report says why.
+
+Raise `pe.Unsupported("why")` for a probe your library cannot run.
+
+`pe.prove(probe, agent, fault, rule)` runs a probe healthy and with a planted
+fault (`probing_environments.faults.no_discount` trains at γ = 1) and shows
+that the probe catches it on your library.
+
+## Upgrading from 0.5 and 0.6
+
+0.7 replaces the `check_*` functions and the function adaptors with the API
+above, moves JAX to the `[jax]` extra and makes the environments honest
+(observation spaces, flags, names). The
+[upgrade guide](https://yannberthelot.github.io/ProbingEnvironments/latest/upgrading/)
+maps every 0.5 and 0.6 call to its 0.7 equivalent and lists each behaviour change.
 
 ## Related projects
 
@@ -222,14 +270,16 @@ probes' results.
 - **[gymnax](https://github.com/RobertTLange/gymnax)** and
   **[Gymnasium](https://github.com/Farama-Foundation/Gymnasium)**: the two
   environment APIs implemented here.
-- **[Ajax](https://github.com/YannBerthelot/Ajax)**: JAX agents whose probe
-  suite is built on these environments.
-- **[TargetGym](https://github.com/YannBerthelot/TargetGym)**: setpoint-tracking
-  environments with PID and MPC baselines, for when the probes pass.
+- **[Ajax](https://github.com/YannBerthelot/Ajax)**: JAX agents tested with
+  these probes and canaries.
 
 ## Contributing, citing, license
 
-Bug reports and new probes are welcome.
+Bug reports and new probes are welcome. A new probe is a table in
+`specs.py`, a three-line class for it in `envs.py` and in `gymnax_envs/`
+(registered in `ENVS` and `env_list`), and its answers in `probes.py`. The
+classes take everything from the table, and a test steps both flavours of
+every probe through every action against it.
 
 ```bash
 git clone https://github.com/YannBerthelot/ProbingEnvironments.git
@@ -237,8 +287,6 @@ cd ProbingEnvironments
 uv sync
 make ci   # pre-commit, the small and medium tests with coverage, the docs
 ```
-
-`make test` runs only the fast tier.
 
 ```bibtex
 @misc{probingenvironments2023,
@@ -251,8 +299,3 @@ make ci   # pre-commit, the small and medium tests with coverage, the docs
 
 ProbingEnvironments is MIT-licensed
 ([LICENSE](https://github.com/YannBerthelot/ProbingEnvironments/blob/main/LICENSE)).
-
-## Disclaimer
-
-The idea for this library comes from this presentation from Andy L Jones:
-https://andyljones.com/posts/rl-debugging.html
