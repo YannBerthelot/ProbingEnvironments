@@ -201,6 +201,7 @@ def test_subclasses_relying_on_the_0_6_surface_still_work():
     assert float(ObserveSeven().reset(jax.random.PRNGKey(0), params)[0][0]) == 7.0
 
 
+@pytest.mark.medium  # it starts a Python process
 def test_importing_the_package_registers_the_ids_and_loads_no_jax_or_torch():
     # A fresh process, as a user's script: importing the package alone must
     # make every Gymnasium id work, and load neither JAX nor torch.
@@ -257,3 +258,21 @@ def test_a_task_makes_the_gymnax_environment_of_its_probe():
     assert env.probe_spec.id == "advantage-continuous"
     assert params.max_steps_in_episode == 1000
     assert task.env is envs.AdvantagePolicyLossPolicyUpdateEnvContinuous
+
+
+@pytest.mark.parametrize(
+    "env_id, starts",
+    [
+        ("backprop", {0.0, 1.0}),
+        ("coupling", {0.0, 1.0}),
+        ("memory", {0.0, 1.0}),
+        ("coupling-continuous", {-1.0, 1.0}),
+        ("discounting", {0.0}),
+    ],
+)
+def test_gymnax_reset_starts_on_every_start_observation(env_id, starts):
+    # The start observations by hand, from each probe's description.
+    env, params = pe.make(env_id)
+    keys = jax.random.split(jax.random.PRNGKey(0), 64)
+    obs, _ = jax.vmap(env.reset, in_axes=(0, None))(keys, params)
+    assert set(np.asarray(obs).ravel().tolist()) == starts

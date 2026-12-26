@@ -15,6 +15,14 @@ Generated from the docstrings. Everything here is importable from
 
 ::: probing_environments.ids
 
+The ladders and the default seeds:
+
+- `pe.LADDER`: the discrete probes, in order: `value-loss`, `backprop`,
+  `discounting`, `advantage`, `coupling`, `memory`;
+- `pe.CONTINUOUS_LADDER`: `value-loss-continuous`, `backprop-continuous`,
+  `discounting-continuous`, `advantage-continuous`, `coupling-continuous`;
+- `pe.SEEDS`: the seeds `run_ladder` and `provisional` use, 0 to 7.
+
 ## Running probes through an agent
 
 ::: probing_environments.run_ladder
@@ -84,6 +92,9 @@ Generated from the docstrings. Everything here is importable from
 ::: probing_environments.canaries.CollectStep
 
 ::: probing_environments.canaries.Spec
+
+The specs that ship: `canaries.SAC`, `canaries.REDQ`, `canaries.TQC` and
+`canaries.CROSSQ`, also by name in `canaries.SPECS`.
 
 ::: probing_environments.canaries.Result
 

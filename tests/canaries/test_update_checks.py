@@ -183,3 +183,12 @@ def test_an_adaptor_whose_runs_do_not_repeat_gets_no_verdict():
 def test_two_runs_of_one_call_read_the_same_gradients():
     a, b = (ReferenceSAC().run(Run())[0].grads[0].flat for _ in range(2))
     assert (a == b).all()
+
+
+def test_an_adaptor_that_raises_is_crashed_not_an_error():
+    class Broken(ReferenceSAC):
+        def run(self, run):
+            raise RuntimeError("no such layer")
+
+    (result,) = canaries.run_all(Broken(), canaries.SAC)
+    assert result.status == "crashed" and "no such layer" in result.measured

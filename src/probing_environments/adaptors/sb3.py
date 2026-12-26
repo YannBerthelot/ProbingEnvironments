@@ -28,7 +28,11 @@ from probing_environments.runner import Task
 
 
 class SB3:
-    """An SB3 algorithm class and its settings, as a runner ``Agent``."""
+    """An SB3 algorithm class and its settings, as a runner ``Agent``:
+    ``SB3(algo, policy="MlpPolicy", n_envs=1, **settings)``. Each task
+    trains a fresh ``algo(policy, env, gamma=task.gamma, seed=task.seed,
+    device="cpu", **settings)`` on ``n_envs`` copies of the probe's
+    environment; ``settings`` may override the device."""
 
     def __init__(
         self, algo: type, policy: str = "MlpPolicy", n_envs: int = 1, **settings: Any
@@ -48,9 +52,9 @@ class SB3:
             raise Unsupported(f"{self.algo.__name__} takes continuous actions only")
         if "memory" in task.probe.readouts:
             raise Unsupported("the SB3 adaptor has no memory readout")
-        settings = {**self.settings, **task.settings}
+        settings = {"device": "cpu", **self.settings, **task.settings}
         model = self.algo(
-            self.policy, env, gamma=task.gamma, seed=task.seed, device="cpu", **settings
+            self.policy, env, gamma=task.gamma, seed=task.seed, **settings
         )
         if task.budget:
             model.learn(task.budget)

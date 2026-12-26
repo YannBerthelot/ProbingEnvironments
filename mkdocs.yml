@@ -33,6 +33,8 @@ plugins:
             docstring_style: sphinx
             show_signature_annotations: true
             separate_signature: true
+            merge_init_into_class: true
+            show_if_no_docstring: true
 
 markdown_extensions:
   - admonition

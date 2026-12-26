@@ -6,8 +6,9 @@ The adaptor runs one collection step on one of three set-ups:
 - ``plain``: at least two envs with a continuous action box;
 - ``box``: envs whose action box is not [-1, 1], for example [-2, 2];
 - ``ends``: three envs; in this step env 0 terminates, env 1 reaches its time
-  limit (truncates) and env 2 goes on. Their running episode returns before
-  the step should not all be zero, so a return that restarts too early shows.
+  limit (truncates) and env 2 goes on. Envs 0 and 1 each have a nonzero
+  running episode return before the step, so a return that restarts too
+  early shows; without one, only the episode-return checks are skipped.
 
 ``uniform=True`` asks for a warm-up step (actions drawn uniformly from the
 box); ``policy=(mean, log_std)`` sets a state-blind tanh-Gaussian policy.
@@ -85,38 +86,39 @@ def collection(col: CollectAdaptor) -> list[Result]:
     distinct = len(np.unique(np.round(s.executed, 7), axis=0))
     note = "distinct actions of a state-blind N(0, 1) policy"
     out.append(_result("collect.samples", distinct == n, distinct, n, note))
-    low, high = _box(s.box)
+    low, high = _bounds(s.box, s.executed)
     unscaled = (np.asarray(s.executed, float) - low) / (high - low) * 2 - 1
     err = float(np.max(np.abs(np.asarray(s.stored["action"], float) - unscaled)))
     note = "stored action against the executed one, in [-1, 1] units"
     out.append(_result("collect.row_action", err < 1e-4, err, 0.0, note))
     for name, mean, edge in (("high", 5.0, 1), ("low", -5.0, 0)):
         s = col.step("box", policy=(mean, -5.0))
-        low, high = _box(s.box)
+        low, high = _bounds(s.box, s.executed)
         want = (low, high)[edge]
-        err = float(np.max(np.abs(s.executed - want)))
-        out.append(
-            _result(
-                f"collect.box_{name}",
-                err < 1e-2 * (high - low),
-                err,
-                0.0,
-                f"edge {want}",
-            )
-        )
+        err = float(np.max(np.abs(s.executed - want) / (high - low)))
+        note = f"edge {np.unique(want).tolist()}, as a share of the box"
+        out.append(_result(f"collect.box_{name}", err < 1e-2, err, 0.0, note))
         units = float(np.max(np.abs(s.stored["action"] - np.sign(mean))))
         out.append(_result(f"collect.stored_units_{name}", units < 1e-2, units, 0.0))
+    return out + _ends(col)
+
+
+def _ends(col: CollectAdaptor) -> list[Result]:
+    """The ``ends`` set-up: each replay row against its env, resets and
+    episode returns."""
+    out: list[Result] = []
     s = col.step("ends", policy=(0.0, 0.0))
     env = {k: np.asarray(v) for k, v in s.env.items()}
     happened = (
         bool(env["terminated"][0]),
         bool(env["truncated"][1]),
         not (env["terminated"][2] or env["truncated"][2]),
-        bool(np.all(np.asarray(s.running[0])[:2] != 0)),
     )
     if not all(happened):
-        note = "the set-up did not hold: env 0 terminates, env 1 truncates, env 2 goes on, and envs 0 and 1 have a running return"
-        return out + [Result("collect.ends", "not_tested", happened, (True,) * 4, note)]
+        note = (
+            "the set-up did not hold: env 0 terminates, env 1 truncates, env 2 goes on"
+        )
+        return out + [Result("collect.ends", "not_tested", happened, (True,) * 3, note)]
     for k in ("reward", "terminated", "truncated"):
         err = float(
             np.max(
@@ -146,6 +148,14 @@ def collection(col: CollectAdaptor) -> list[Result]:
     apart = float(np.max(np.abs(s.next_obs[0] - s.next_obs[1])))
     out.append(_result("collect.resets_independent", apart > 1e-6, apart, ">0"))
     r = np.ravel(env["reward"]).astype(float)
+    if not np.all(np.asarray(s.running[0])[:2] != 0):
+        note = "envs 0 and 1 need a nonzero running return before the step"
+        names = (
+            "collect.episode_restart",
+            "collect.episode_return",
+            "collect.episode_running",
+        )
+        return out + [Result(n, "not_tested", None, None, note) for n in names]
     restart = float(np.max(np.abs(s.running[1][:2])))
     out.append(_result("collect.episode_restart", restart < 1e-6, restart, 0.0))
     ended = float(np.max(np.abs(s.last_return[:2] - (s.running[0][:2] + r[:2]))))
@@ -156,14 +166,16 @@ def collection(col: CollectAdaptor) -> list[Result]:
     return out
 
 
-def _box(box) -> tuple[float, float]:
-    """The box's low and high as numbers; a per-dimension Box's bounds are
-    arrays, and the set-ups use one interval for every dimension."""
-    return float(np.min(box[0])), float(np.max(box[1]))
+def _bounds(box, executed) -> tuple[np.ndarray, ...]:
+    """The box's low and high, one per action component: a Box's bounds may
+    be numbers or per-dimension arrays."""
+    shape = np.shape(executed)
+    return tuple(np.broadcast_to(np.asarray(b, float), shape) for b in box)
 
 
 def run_collect(col: CollectAdaptor) -> list[Result]:
-    """``collection``, with a crash reported as ``crashed``, never passed."""
+    """Every collection check on ``col``; a collector that raises is reported
+    ``crashed``, never passed."""
     try:
         return collection(col)
     except Exception as error:  # pylint: disable=broad-exception-caught

@@ -53,6 +53,9 @@ def core() -> None:
     from gymnasium.utils.env_checker import check_env
 
     import probing_environments as pe
+
+    # Importing the package alone registers the ids: before envs is imported here.
+    gym.make("ProbingEnvironments/Discounting-v0")
     from probing_environments import canaries, envs, specs  # noqa: F401
 
     loaded = [m for m in ("jax", "torch", "gymnax") if m in sys.modules]

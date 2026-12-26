@@ -40,7 +40,15 @@ from probing_environments.results import (
     Unsupported,
     Verdict,
 )
-from probing_environments.runner import Agent, Task, prove, provisional, run, run_ladder
+from probing_environments.runner import (
+    SEEDS,
+    Agent,
+    Task,
+    prove,
+    provisional,
+    run,
+    run_ladder,
+)
 
 try:
     __version__ = version("probing-environments")
@@ -75,6 +83,7 @@ def make(env_id: str, legacy_step: bool = False):
 __all__ = [
     "CONTINUOUS_LADDER",
     "LADDER",
+    "SEEDS",
     "Agent",
     "Probe",
     "ProbeFailure",

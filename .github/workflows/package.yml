@@ -30,6 +30,12 @@ on:
       - .github/workflows/package.yml
       - .github/workflows/release.yml
       - tests/release_smoke.py
+      # what the smoke checks and the examples run against the wheel
+      - tests/canaries/reference_*.py
+      - tests/test_readme.py
+      - README.md
+      - "docs/**/*.md"
+      - "src/probing_environments/__init__.py"
 
 concurrency:
   group: package-${{ github.event.pull_request.number || github.run_id }}

@@ -20,6 +20,10 @@ The probes then show that the pieces learn together.
 
 ## Running the canaries
 
+Specifications ship for four algorithms: `canaries.SAC`, `canaries.REDQ`,
+`canaries.TQC` and `canaries.CROSSQ` (also by name in `canaries.SPECS`),
+each with the source of every item it asserts.
+
 A canary puts the networks in a known configuration (critics that output 0, a
 policy blind to the state with a known mean and spread, a set temperature),
 feeds one update a chosen batch, and compares what the update computes with

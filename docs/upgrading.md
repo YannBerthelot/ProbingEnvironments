@@ -21,7 +21,7 @@ pip install "probing-environments[jax]"
 
 | 0.5 / 0.6 | 0.7 |
 |---|---|
-| `check_loss_or_optimizer_value_net(PPO, init_agent, train_agent, get_value)` | `pe.run_ladder(SB3(PPO, n_steps=32), ["value-loss"])` |
+| `check_loss_or_optimizer_value_net(PPO, init_agent, train_agent, get_value)` | `pe.run_ladder(SB3(PPO, n_steps=32, batch_size=32), ["value-loss"])` |
 | `check_backprop_value_net(...)` | probe `backprop` |
 | `check_reward_discounting(..., get_gamma)` | probe `discounting` (γ 0.8 by default) |
 | `check_advantage_policy(...)` | probe `advantage` |
@@ -45,10 +45,19 @@ It works under `python -O`, where 0.6's checks passed silently.
 `get_gamma` are replaced by one method on one object:
 
 ```python
+import probing_environments as pe
+
+
 class MyAgent:
+    """A stand-in: it reads V = 1 once trained. Yours trains on task.env."""
+
     def train(self, task):  # task.env, task.gamma, task.seed, task.budget
-        ...
-        return pe.Readouts(value=..., policy=..., action=..., updates=n_updates)
+        trained = task.budget > 0
+        return pe.Readouts(value=lambda obs: 1.0 if trained else 0.0, updates=task.budget)
+
+
+report = pe.run_ladder(MyAgent(), ["value-loss"], seeds=(0,))
+report.raise_on_failure()
 ```
 
 `probing_environments.adaptors.SB3(PPO, **settings)` replaces the 0.6 SB3
@@ -57,7 +66,8 @@ ships its own.
 
 ## Behaviour changes
 
-Each is listed by the characterization pins' diff between 0.6.0 and 0.7.0.
+Each change below is pinned by a test that records every environment's
+behaviour, compared between 0.6.0 and 0.7.0.
 
 **Every environment**
 

@@ -75,9 +75,10 @@ report.raise_on_failure()  # the line that makes it a test
 (`pe.CONTINUOUS_LADDER`); a probe the agent cannot run, such as `memory` for
 a feed-forward agent or a discrete probe for SAC, is `not_tested`. Pass a
 list of probe ids to run fewer, `seeds=` to change the seeds and `budgets=`
-(probe id to steps) to change a budget. Settings are yours: the adaptor sets
-only the discount and the seed, so pick a rollout that fits the probe's
-budget (2,000 steps for most).
+(probe id to steps) to change a budget. Settings are yours:
+`SB3(algo, policy="MlpPolicy", n_envs=1, **settings)` sets only the discount,
+the seed and `device="cpu"` (which your settings may override), so pick a
+rollout that fits the probe's budget (2,000 steps for most).
 
 ### Check your own training loop
 

@@ -94,7 +94,8 @@ def provisional(
     """Every seed must train (its update counter moves) and end inside every
     query's interval. There is no vote. The row must also have been able to
     fail: before training, at least one seed reads some query outside its
-    interval (the positive control is per row, the owner's D24). A row that
+    interval (a control on the row, not on each seed, so a greedy policy
+    that starts right on some seeds can still pass). A row that
     could not have failed is ``not_tested``, not a catch.
 
     A finite seed outside is escalated before the row is flagged: trained
@@ -115,8 +116,11 @@ def provisional(
         try:
             start, end, trained = _readings(queries, read_fn, ids, at)
             note = ""
-            if trained is not None and trained.any() and np.isfinite(end).all():
-                note = _escalate(queries, bounds, read_fn, ids, end, at, escalations)
+            if trained is not None and trained.any():
+                if np.isfinite(np.asarray(end, float)[:, trained]).all():
+                    note = _escalate(
+                        queries, bounds, read_fn, (ids, trained), end, at, escalations
+                    )
         except Unsupported as error:
             return Verdict("not_tested", str(error))
         except Exception as error:  # pylint: disable=broad-exception-caught
@@ -144,13 +148,18 @@ def _judge(  # pylint: disable=too-many-return-statements
 ) -> Verdict:
     start, end = (np.asarray(r, float) for r in readings)
     lines = "\n".join(_line(q, r, b) for q, r, b in zip(queries, end, bounds))
-    # First: a run that did not train says nothing about what follows.
     if trained is None:
+        # No counter: it cannot pass, but a wrong reading is still a flag.
         why = (
             "the agent's Readouts carry no `updates` count; the runner needs it,"
             " so that a run that did not train cannot pass"
         )
+        if not np.isfinite(end).all():
+            return Verdict("diverged", f"a reading is not finite; {why}\n{lines}")
+        if not _within(end, bounds).all():
+            return Verdict("flagged", f"a reading is outside; {why}\n{lines}")
         return Verdict("not_tested", f"{why}\n{lines}")
+    # A run that did not train says nothing about what follows.
     if not trained.any():
         why = "no update counter moved: is a rollout or warm-up longer than the budget?"
         return Verdict("not_tested", f"{why}\n{lines}")
@@ -188,12 +197,14 @@ def _within(readings: Sequence[np.ndarray], bounds) -> np.ndarray:
     return np.all(_within_each(readings, bounds), axis=0)
 
 
-def _escalate(queries, bounds, read_fn: Read, ids, end, at: int, times: int) -> str:
-    """Retrain the seeds outside at twice the budget, up to ``times`` times,
-    writing their new readings into ``end``; say which came inside."""
+def _escalate(queries, bounds, read_fn: Read, seeds, end, at: int, times: int) -> str:
+    """Retrain the trained seeds outside at twice the budget, up to ``times``
+    times, writing their new readings into ``end``; say which came inside.
+    ``seeds`` is the seed ids and which of them trained."""
+    ids, trained = seeds
     note, budget = "", at
     for _ in range(times):
-        within = _within(end, bounds)
+        within = _within(end, bounds) | ~trained
         if within.all():
             break
         budget *= 2
@@ -203,9 +214,9 @@ def _escalate(queries, bounds, read_fn: Read, ids, end, at: int, times: int) -> 
             redo = _row(again, q.name, len(slow))
             for j, seed in enumerate(slow):
                 end[k][ids.index(seed)] = redo[j]
-        if not np.isfinite(np.asarray(end, float)).all():
+        if not np.isfinite(np.asarray(end, float)[:, trained]).all():
             break  # diverged on the retry: judged as such
-        now = _within(end, bounds)
+        now = _within(end, bounds) | ~trained
         cleared = [ids[i] for i in np.flatnonzero(~within & now)]
         if cleared:
             note += f"\nseeds {cleared} came inside at {budget} steps: slow, not wrong"
@@ -231,11 +242,14 @@ def run_ladder(
     seeds: Sequence[int] = SEEDS,
     budgets: Optional[Mapping[str, int]] = None,
 ) -> Report:
-    """Every probe in ``probes`` (by default both ladders, discrete then
-    continuous; ``saturation`` runs only when named), in order, on every
-    seed, each at its default budget unless ``budgets`` names another. A
+    """Every probe in ``probes`` (by default both ladders, ``LADDER`` then
+    ``CONTINUOUS_LADDER``; ``saturation`` runs only when named), in order, on
+    every seed of ``seeds`` (by default ``SEEDS``, 0 to 7), each at its
+    default budget unless ``budgets`` names another. A
     probe the agent cannot run (an action space it lacks, a readout it does
     not give) is ``not_tested``."""
+    if isinstance(probes, str):  # one id, not its characters
+        probes = (probes,)
     unknown = set(budgets or {}) - set(probes)
     if unknown:
         raise KeyError(f"budgets for no probe in this ladder: {sorted(unknown)}")

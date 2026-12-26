@@ -438,7 +438,11 @@ def run_all(
     the error in ``measured``: never a pass, and never a catch."""
     out: list[Result] = []
     if checks is None:  # the full set compares runs: they must repeat
-        first, second = (ad.run(Run()) for _ in range(2))
+        try:
+            first, second = (ad.run(Run()) for _ in range(2))
+        except Exception as error:  # pylint: disable=broad-exception-caught
+            said = f"{type(error).__name__}: {error}"
+            return [Result("repeatable", "crashed", said, "no error")]
         flat = [[g.flat for g in step.grads] for step in first]
         again = [[g.flat for g in step.grads] for step in second]
         if not all(

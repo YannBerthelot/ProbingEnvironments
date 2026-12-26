@@ -197,8 +197,9 @@ def test_discounting_names_the_ignored_done_mask_on_v0():
     assert "nearest 'done mask ignored'" in got.report.splitlines()[1]
 
 
-def test_a_report_that_tested_nothing_is_skipped_not_green():
-    with pytest.raises(unittest.SkipTest):
+def test_a_report_that_tested_nothing_fails_never_skips():
+    # A skip leaves pytest green; a ladder that tested nothing must not.
+    with pytest.raises(pe.ProbeFailure, match="no probe was tested"):
         Report(
             [("memory", Verdict("not_tested", "no memory readout"))]
         ).raise_on_failure()
@@ -250,3 +251,8 @@ def test_run_ladder_trains_these_seeds_at_these_budgets_before_and_after():
         ("backprop", 3, 77, 0.5),
         ("backprop", 5, 77, 0.5),
     }
+
+
+def test_run_ladder_takes_one_probe_id_as_a_string():
+    report = pe.run_ladder(Recording(), "value-loss", seeds=(0,))
+    assert [p for p, _ in report.rows] == ["value-loss"] and report.passed

@@ -469,3 +469,30 @@ def test_a_threshold_query_refuses_a_tolerance() -> None:
         provisional(AT, SEEDS, tolerances={"P": 0.01})(
             (threshold,), fake_read({"P": FRESH}, {"P": (1.0,) * 3})
         )
+
+
+def test_readouts_without_an_update_count_still_flag_a_wrong_reading() -> None:
+    def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
+        return {"V": np.full(len(seeds), 0.5 if at else 0.0)}
+
+    got = provisional(AT, SEEDS)((V,), read)
+    assert got.status == "flagged" and "`updates`" in got.report
+
+
+def test_an_idle_seed_reading_nan_does_not_stop_a_slow_seed_escalating() -> None:
+    asked = []
+
+    def read(seeds: tuple[int, ...], at: int) -> dict[str, np.ndarray]:
+        asked.append((seeds, at))
+        late = {0: 0.0, AT: 0.5, 2 * AT: 1.0}[at]
+        values = [
+            0.0 if not at else (np.nan if s == 2 else late if s == 0 else 1.0)
+            for s in seeds
+        ]
+        counts = [0 if not at or s == 2 else 5 for s in seeds]
+        return {"V": np.array(values), UPDATES: np.array(counts)}
+
+    got = provisional(AT, SEEDS)((V,), read)
+    # Seed 2 did not train, so there is no pass; seed 0 was retrained alone.
+    assert got.status == "not_tested" and "[0] came inside" in got.report
+    assert ((0,), 2 * AT) in asked

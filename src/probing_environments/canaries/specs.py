@@ -14,6 +14,11 @@ from typing import Literal, Mapping
 
 @dataclasses.dataclass(frozen=True)
 class Spec:  # pylint: disable=too-many-instance-attributes
+    """What one update of an algorithm must do. ``critics`` is the paper's
+    count (the checks read the library's own from its gradients);
+    ``quantiles`` and ``dropped`` must match the library's TQC configuration
+    (``dataclasses.replace(canaries.TQC, quantiles=..., dropped=...)``)."""
+
     name: str
     critics: int
     # "target": a target network; "online": the live critics, stop-gradient.
